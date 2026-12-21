@@ -1,0 +1,849 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Pillar 0: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Phase 3: Reusable Hardened Global Primitives
+    // =========================================================================
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAuthenticatedUser() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function verifiedEmailLower() {
+      return request.auth.token.email is string ? request.auth.token.email.lower() : '';
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedUser()
+        && verifiedEmailLower() in ['ratna.indriatna@gmail.com', 'nafisarahmat03@gmail.com'];
+    }
+
+    function staffProfile() {
+      return get(/databases/$(database)/documents/staff_directory/$(request.auth.uid)).data;
+    }
+
+    function isActiveStaff() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/staff_directory/$(request.auth.uid))
+        && staffProfile().active == true;
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin()
+        || (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)))
+        || (isActiveStaff() && staffProfile().role == 'admin_qr');
+    }
+
+    function isDirektur() {
+      return isActiveStaff() && staffProfile().role == 'direktur';
+    }
+
+    function isNonReadOnlyStaff() {
+      return isActiveStaff() && staffProfile().role != 'direktur';
+    }
+
+    function isUnitInStaffScope(targetUnit) {
+      return isActiveStaff()
+        && targetUnit is string
+        && (
+          staffProfile().unit == targetUnit
+          || (
+            'managedUnits' in staffProfile()
+            && staffProfile().managedUnits is list
+            && targetUnit in staffProfile().managedUnits
+          )
+        );
+    }
+
+    function isValidRole(role) {
+      return role is string && role in ['admin_qr', 'kanit', 'kadep', 'kadiv', 'direktur'];
+    }
+
+    function isValidPositionLevel(pos) {
+      return pos is string && pos in ['admin_qr', 'kanit', 'kadept', 'kadiv', 'direktur', 'staff'];
+    }
+
+    function isValidAuthProvider(provider) {
+      return provider is string && provider in ['email_auth', 'google'];
+    }
+
+    function isValidDocCategory(cat) {
+      return cat is string && cat in [
+        'Kebijakan',
+        'Pedoman',
+        'Panduan',
+        'SPO',
+        'SK',
+        'Program Kerja',
+        'Laporan Evaluasi'
+      ];
+    }
+
+    function isNoNumberCategory(cat) {
+      return cat is string && cat in ['Program Kerja', 'Laporan Evaluasi'];
+    }
+
+    function isPreNumberingCategory(cat) {
+      return cat is string && cat in ['Kebijakan', 'Pedoman', 'Panduan', 'SK'];
+    }
+
+    function isValidDocStage(stage) {
+      return stage is string && stage in [
+        'draft',
+        'kadep_review',
+        'kadiv_review',
+        'qr_review',
+        'ready_to_print',
+        'pending_verification',
+        'evaluation',
+        'archived'
+      ];
+    }
+
+    function isNonTerminalContributorStage(stage) {
+      return stage is string && stage in [
+        'draft',
+        'kadep_review',
+        'kadiv_review',
+        'qr_review',
+        'ready_to_print',
+        'pending_verification'
+      ];
+    }
+
+    function isValidStringList(listVal, maxItems) {
+      return listVal is list
+        && listVal.size() <= maxItems
+        && (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() >= 1 && listVal[0].size() <= 120));
+    }
+
+    function hasIssuedNumberingRequest(data) {
+      return 'numberingRequestId' in data
+        && isValidId(data.numberingRequestId)
+        && exists(/databases/$(database)/documents/numbering_requests/$(data.numberingRequestId))
+        && get(/databases/$(database)/documents/numbering_requests/$(data.numberingRequestId)).data.status == 'diterbitkan'
+        && get(/databases/$(database)/documents/numbering_requests/$(data.numberingRequestId)).data.category == data.category
+        && get(/databases/$(database)/documents/numbering_requests/$(data.numberingRequestId)).data.unit == data.unit
+        && get(/databases/$(database)/documents/numbering_requests/$(data.numberingRequestId)).data.issuedDocNumber == data.docNumber;
+    }
+
+    // =========================================================================
+    // Phase 4: Validation Blueprints (Synchronized with firebase-blueprint.json)
+    // =========================================================================
+    function isValidAdminRecord(data, docId) {
+      return data.keys().hasAll(['uid', 'email', 'grantedByUid', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'grantedByUid', 'createdAt'])
+        && isValidId(data.uid)
+        && data.uid == docId
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 160
+        && isValidId(data.grantedByUid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPortalAccount(data, docId) {
+      return data.keys().hasAll([
+          'id', 'name', 'email', 'role', 'positionLevel', 'title',
+          'unit', 'active', 'createdByUid', 'createdDate', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'email', 'role', 'positionLevel', 'title',
+          'unit', 'parent_unit', 'parentUnits', 'managedUnits', 'active', 'authUid', 'authProvider', 'authEmail',
+          'createdByUid', 'createdDate', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == docId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 160
+        && isValidRole(data.role)
+        && isValidPositionLevel(data.positionLevel)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 80
+        && (!('parent_unit' in data) || (data.parent_unit is string && data.parent_unit.size() >= 1 && data.parent_unit.size() <= 80))
+        && (!('parentUnits' in data) || isValidStringList(data.parentUnits, 30))
+        && (!('managedUnits' in data) || isValidStringList(data.managedUnits, 120))
+        && data.active is bool
+        && (!('authUid' in data) || isValidId(data.authUid))
+        && (!('authProvider' in data) || isValidAuthProvider(data.authProvider))
+        && (!('authEmail' in data) || (data.authEmail is string && data.authEmail.size() >= 5 && data.authEmail.size() <= 160))
+        && isValidId(data.createdByUid)
+        && data.createdDate is string && data.createdDate.size() >= 8 && data.createdDate.size() <= 32
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStaffDirectoryEntry(data, docId) {
+      return data.keys().hasAll(['uid', 'accountId', 'role', 'unit', 'active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'accountId', 'role', 'unit', 'parent_unit', 'managedUnits', 'active', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == docId
+        && isValidId(data.accountId)
+        && isValidRole(data.role)
+        && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 80
+        && (!('parent_unit' in data) || (data.parent_unit is string && data.parent_unit.size() >= 1 && data.parent_unit.size() <= 80))
+        && (!('managedUnits' in data) || isValidStringList(data.managedUnits, 120))
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPortalUnit(data, docId) {
+      return data.keys().hasAll(['id', 'name', 'code', 'active', 'ownerUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'name', 'code', 'division', 'active', 'ownerUid', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.id == docId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.code is string && data.code.size() >= 1 && data.code.size() <= 24
+        && (!('division' in data) || (data.division is string && data.division.size() <= 120))
+        && data.active is bool
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDocumentReview(data, reviewId) {
+      return data.keys().hasAll([
+          'id', 'docId', 'docNumber', 'docTitle', 'unit', 'reviewYear', 'reviewDate',
+          'reviewerName', 'reviewerTitle', 'reviewerRole', 'matchesCurrentCondition',
+          'matchesLatestRegulation', 'outcome', 'notes', 'recommendation',
+          'submittedAt', 'ownerUid', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'docId', 'docNumber', 'docTitle', 'unit', 'reviewYear', 'reviewDate',
+          'reviewerName', 'reviewerTitle', 'reviewerRole', 'matchesCurrentCondition',
+          'matchesLatestRegulation', 'outcome', 'notes', 'recommendation',
+          'changeDescription', 'formFileName', 'revisionFileName', 'approvedPdfFileName',
+          'workflowStatus', 'qrDecision', 'qrApprovedBy', 'qrApprovedAt',
+          'qrFollowUpNote', 'statusAfterApproval', 'submittedAt', 'ownerUid',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == reviewId
+        && data.docId is string && data.docId.size() >= 1 && data.docId.size() <= 120
+        && data.docNumber is string && data.docNumber.size() <= 120
+        && data.docTitle is string && data.docTitle.size() >= 1 && data.docTitle.size() <= 240
+        && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 80
+        && data.reviewYear is number && data.reviewYear >= 2000 && data.reviewYear <= 2100
+        && data.reviewDate is string && data.reviewDate.size() >= 8 && data.reviewDate.size() <= 32
+        && data.reviewerName is string && data.reviewerName.size() >= 1 && data.reviewerName.size() <= 120
+        && data.reviewerTitle is string && data.reviewerTitle.size() >= 1 && data.reviewerTitle.size() <= 120
+        && isValidRole(data.reviewerRole)
+        && data.matchesCurrentCondition is bool
+        && data.matchesLatestRegulation is bool
+        && data.outcome is string
+        && data.outcome in [
+          'tidak_perlu_perubahan',
+          'perlu_pembaruan',
+          'perlu_revisi',
+          'masih_berlaku',
+          'perlu_pembaruan_3_tahun'
+        ]
+        && data.notes is string && data.notes.size() <= 1500
+        && data.recommendation is string && data.recommendation.size() <= 1500
+        && (!('changeDescription' in data) || (data.changeDescription is string && data.changeDescription.size() <= 1500))
+        && (!('formFileName' in data) || (data.formFileName is string && data.formFileName.size() <= 240))
+        && (!('revisionFileName' in data) || (data.revisionFileName is string && data.revisionFileName.size() <= 240))
+        && (!('approvedPdfFileName' in data) || (data.approvedPdfFileName is string && data.approvedPdfFileName.size() <= 240))
+        && (
+          !('workflowStatus' in data)
+          || (data.workflowStatus is string && data.workflowStatus in ['menunggu_kadep_kadiv', 'menunggu_approval_qr', 'disetujui_qr', 'perlu_tindak_lanjut'])
+        )
+        && (
+          !('qrDecision' in data)
+          || (data.qrDecision is string && data.qrDecision in ['pending', 'approved', 'follow_up'])
+        )
+        && (!('qrApprovedBy' in data) || (data.qrApprovedBy is string && data.qrApprovedBy.size() <= 120))
+        && (!('qrApprovedAt' in data) || (data.qrApprovedAt is string && data.qrApprovedAt.size() <= 48))
+        && (!('qrFollowUpNote' in data) || (data.qrFollowUpNote is string && data.qrFollowUpNote.size() <= 500))
+        && (
+          !('statusAfterApproval' in data)
+          || (data.statusAfterApproval is string && data.statusAfterApproval in ['berlaku', 'expired'])
+        )
+        && data.submittedAt is string && data.submittedAt.size() >= 10 && data.submittedAt.size() <= 48
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidPortalSetting(data, settingId) {
+      return data.keys().hasAll([
+          'id', 'nearExpiryDays', 'updatedBy', 'updatedAtIso', 'ownerUid', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'nearExpiryDays', 'updatedBy', 'updatedAtIso', 'ownerUid', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == settingId
+        && data.nearExpiryDays is number && data.nearExpiryDays >= 7 && data.nearExpiryDays <= 365
+        && data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 120
+        && data.updatedAtIso is string && data.updatedAtIso.size() >= 10 && data.updatedAtIso.size() <= 48
+        && isValidId(data.ownerUid)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPortalDocument(data, docId) {
+      return data.keys().hasAll([
+          'id', 'docNumber', 'sequenceNumber', 'title', 'category', 'unit', 'version',
+          'inputType', 'description', 'tags', 'stage', 'visibility', 'createdBy',
+          'ownerUid', 'effectiveDate', 'expiryDate', 'createdAtDate', 'lastReviewedAt',
+          'distributed', 'socialized', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'docNumber', 'sequenceNumber', 'title', 'category', 'unit', 'version',
+          'inputType', 'description', 'tags', 'stage', 'workflowSubStatus', 'visibility',
+          'createdBy', 'ownerUid', 'effectiveDate', 'expiryDate', 'createdAtDate',
+          'lastReviewedAt', 'distributed', 'socialized', 'documentYear', 'hasUploadedPdf',
+          'socializationStatus', 'wordFileName', 'pdfFileName', 'numberingRequestId',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == docId
+        && isValidDocCategory(data.category)
+        && (
+          isNoNumberCategory(data.category)
+            ? (data.docNumber is string && data.docNumber == '')
+            : (data.docNumber is string && data.docNumber.size() >= 1 && data.docNumber.size() <= 120)
+        )
+        && data.sequenceNumber is number && data.sequenceNumber >= 0 && data.sequenceNumber <= 999999
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 240
+        && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 80
+        && data.version is string && data.version.size() >= 1 && data.version.size() <= 32
+        && data.inputType is string && data.inputType in ['baru', 'migrasi', 'upload', 'builder', 'blank_form']
+        && data.description is string && data.description.size() <= 2000
+        && isValidStringList(data.tags, 25)
+        && isValidDocStage(data.stage)
+        && (!('workflowSubStatus' in data) || (data.workflowSubStatus is string && data.workflowSubStatus.size() <= 80))
+        && data.visibility is string && data.visibility in ['hospital_staff', 'unit_only']
+        && data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 120
+        && isValidId(data.ownerUid)
+        && data.effectiveDate is string && data.effectiveDate.size() <= 32
+        && data.expiryDate is string && data.expiryDate.size() <= 32
+        && data.createdAtDate is string && data.createdAtDate.size() <= 32
+        && data.lastReviewedAt is string && data.lastReviewedAt.size() <= 32
+        && data.distributed is bool
+        && data.socialized is bool
+        && (!('documentYear' in data) || (data.documentYear is number && data.documentYear >= 2000 && data.documentYear <= 2100))
+        && (!('hasUploadedPdf' in data) || data.hasUploadedPdf is bool)
+        && (
+          !('socializationStatus' in data)
+          || (data.socializationStatus is string && data.socializationStatus in ['belum_disosialisasikan', 'menunggu_sosialisasi', 'sosialisasi_selesai'])
+        )
+        && (!('wordFileName' in data) || (data.wordFileName is string && data.wordFileName.size() <= 240))
+        && (!('pdfFileName' in data) || (data.pdfFileName is string && data.pdfFileName.size() <= 240))
+        && (!('numberingRequestId' in data) || (data.numberingRequestId is string && data.numberingRequestId.size() <= 120))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPortalNotification(data, notifId) {
+      return data.keys().hasAll([
+          'id', 'eventType', 'docId', 'docNumber', 'docTitle', 'unit', 'actorName',
+          'badgeLabel', 'title', 'description', 'severity', 'targetAction',
+          'createdAtIso', 'ownerUid', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'eventType', 'docId', 'docNumber', 'docTitle', 'docCategory', 'unit',
+          'actorName', 'actorId', 'badgeLabel', 'title', 'description', 'noteSummary',
+          'severity', 'targetAction', 'createdAtIso', 'recipientRoles',
+          'recipientUserIds', 'numberingRequestId', 'ownerUid', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.id == notifId
+        && data.eventType is string && data.eventType.size() >= 1 && data.eventType.size() <= 64
+        && data.docId is string && data.docId.size() >= 1 && data.docId.size() <= 120
+        && data.docNumber is string && data.docNumber.size() <= 120
+        && data.docTitle is string && data.docTitle.size() >= 1 && data.docTitle.size() <= 240
+        && (!('docCategory' in data) || isValidDocCategory(data.docCategory))
+        && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 80
+        && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120
+        && (!('actorId' in data) || (data.actorId is string && data.actorId.size() <= 120))
+        && data.badgeLabel is string && data.badgeLabel.size() >= 1 && data.badgeLabel.size() <= 80
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 240
+        && data.description is string && data.description.size() <= 1000
+        && (!('noteSummary' in data) || (data.noteSummary is string && data.noteSummary.size() <= 400))
+        && data.severity is string && data.severity in ['info', 'warning', 'critical']
+        && data.targetAction is string && data.targetAction in ['approval_queue', 'document_detail', 'numbering_requests', 'review_dokumen', 'socialization']
+        && data.createdAtIso is string && data.createdAtIso.size() >= 10 && data.createdAtIso.size() <= 48
+        && (!('recipientRoles' in data) || isValidStringList(data.recipientRoles, 10))
+        && (!('recipientUserIds' in data) || isValidStringList(data.recipientUserIds, 20))
+        && (!('numberingRequestId' in data) || (data.numberingRequestId is string && data.numberingRequestId.size() <= 120))
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidNumberingRequest(data, reqId) {
+      return data.keys().hasAll([
+          'id', 'category', 'title', 'unit', 'notes', 'status',
+          'requestedByUserId', 'requestedByName', 'requestedByRole',
+          'requestedAt', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'category', 'title', 'unit', 'notes', 'status',
+          'requestedByUserId', 'requestedByName', 'requestedByRole', 'requestedAt',
+          'issuedDocNumber', 'rejectionReason', 'processedByUserId',
+          'processedByName', 'processedAt', 'usedDocumentId',
+          'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == reqId
+        && isPreNumberingCategory(data.category)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 240
+        && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 80
+        && data.notes is string && data.notes.size() <= 1000
+        && data.status is string && data.status in ['menunggu', 'diterbitkan', 'ditolak']
+        && data.requestedByUserId is string && data.requestedByUserId.size() >= 1 && data.requestedByUserId.size() <= 120
+        && data.requestedByName is string && data.requestedByName.size() >= 1 && data.requestedByName.size() <= 120
+        && isValidRole(data.requestedByRole)
+        && data.requestedAt is string && data.requestedAt.size() >= 10 && data.requestedAt.size() <= 48
+        && (!('issuedDocNumber' in data) || (data.issuedDocNumber is string && data.issuedDocNumber.size() <= 120))
+        && (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 500))
+        && (!('processedByUserId' in data) || (data.processedByUserId is string && data.processedByUserId.size() <= 120))
+        && (!('processedByName' in data) || (data.processedByName is string && data.processedByName.size() <= 120))
+        && (!('processedAt' in data) || (data.processedAt is string && data.processedAt.size() <= 48))
+        && (!('usedDocumentId' in data) || (data.usedDocumentId is string && data.usedDocumentId.size() <= 120))
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function matchesApprovedPortalAccount(data) {
+      let acctPath = /databases/$(database)/documents/portal_accounts/$(data.accountId);
+      return exists(acctPath)
+        && get(acctPath).data.active == true
+        && (
+          ('authUid' in get(acctPath).data && get(acctPath).data.authUid == request.auth.uid)
+          || (isVerifiedUser() && get(acctPath).data.email.lower() == verifiedEmailLower())
+        )
+        && get(acctPath).data.role == data.role
+        && get(acctPath).data.unit == data.unit
+        && (
+          !('parent_unit' in data)
+          || ('parent_unit' in get(acctPath).data && get(acctPath).data.parent_unit == data.parent_unit)
+        )
+        && (
+          !('managedUnits' in data)
+          || ('managedUnits' in get(acctPath).data && get(acctPath).data.managedUnits == data.managedUnits)
+        );
+    }
+
+    function canReadPortalAccountRecord() {
+      return isAdmin()
+        || ('authUid' in existing() && existing().authUid == request.auth.uid)
+        || (
+          isVerifiedUser()
+          && (existing().email == verifiedEmailLower() || existing().email.lower() == verifiedEmailLower())
+        );
+    }
+
+    // =========================================================================
+    // Collection Rules (All 9 Blueprint Collections)
+    // =========================================================================
+
+    // 1. /admins/{userId}
+    match /admins/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAuthenticatedUser() && isAdmin();
+      allow create: if isSignedIn()
+        && isValidId(userId)
+        && isValidAdminRecord(incoming(), userId)
+        && incoming().grantedByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && isAdmin();
+      allow update: if false;
+      allow delete: if isSignedIn()
+        && isValidId(userId)
+        && userId != request.auth.uid
+        && isAdmin();
+    }
+
+    // 2. /portal_accounts/{accountId} (Contains PII email — strictly Admin, bound authUid, or verified owner email)
+    match /portal_accounts/{accountId} {
+      allow get: if isSignedIn()
+        && isValidId(accountId)
+        && canReadPortalAccountRecord();
+      allow list: if isAuthenticatedUser()
+        && canReadPortalAccountRecord();
+      allow create: if isSignedIn()
+        && isValidId(accountId)
+        && isValidPortalAccount(incoming(), accountId)
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isSignedIn()
+        && isValidId(accountId)
+        && isValidPortalAccount(incoming(), accountId)
+        && incoming().id == existing().id
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'email', 'role', 'positionLevel', 'title',
+          'unit', 'parent_unit', 'parentUnits', 'managedUnits', 'active', 'authUid', 'authProvider', 'authEmail', 'updatedAt'
+        ])
+        && isAdmin();
+      allow delete: if isSignedIn()
+        && isValidId(accountId)
+        && isAdmin();
+    }
+
+    // 3. /staff_directory/{userId} (PII-free active staff identity binding)
+    match /staff_directory/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAuthenticatedUser() && isAdmin();
+      allow create: if isSignedIn()
+        && isValidId(userId)
+        && isValidStaffDirectoryEntry(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            isOwner(userId)
+            && incoming().active == true
+            && matchesApprovedPortalAccount(incoming())
+          )
+        );
+      allow update: if isSignedIn()
+        && isValidId(userId)
+        && isValidStaffDirectoryEntry(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'accountId', 'role', 'unit', 'parent_unit', 'managedUnits', 'active', 'updatedAt'
+        ])
+        && (
+          isAdmin()
+          || (
+            isOwner(userId)
+            && incoming().active == true
+            && matchesApprovedPortalAccount(incoming())
+          )
+        );
+      allow delete: if isSignedIn() && isValidId(userId) && isAdmin();
+    }
+
+    // 4. /portal_units/{unitId}
+    match /portal_units/{unitId} {
+      allow get: if isSignedIn()
+        && isValidId(unitId)
+        && (isAdmin() || (existing().active == true && isActiveStaff()));
+      allow list: if isAuthenticatedUser()
+        && (isAdmin() || (existing().active == true && isActiveStaff()));
+      allow create: if isSignedIn()
+        && isValidId(unitId)
+        && isValidPortalUnit(incoming(), unitId)
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isSignedIn()
+        && isValidId(unitId)
+        && isValidPortalUnit(incoming(), unitId)
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'code', 'division', 'active', 'updatedAt'
+        ])
+        && isAdmin();
+      allow delete: if isSignedIn() && isValidId(unitId) && isAdmin();
+    }
+
+    // 5. /portal_documents/{docId}
+    match /portal_documents/{docId} {
+      allow get: if isSignedIn()
+        && isValidId(docId)
+        && (
+          isAdmin()
+          || isDirektur()
+          || (isActiveStaff() && existing().ownerUid == request.auth.uid)
+          || (
+            existing().visibility == 'hospital_staff'
+            && isActiveStaff()
+            && isUnitInStaffScope(existing().unit)
+          )
+        );
+      allow list: if isAuthenticatedUser()
+        && (
+          isAdmin()
+          || isDirektur()
+          || (isActiveStaff() && existing().ownerUid == request.auth.uid)
+          || (
+            existing().visibility == 'hospital_staff'
+            && isActiveStaff()
+            && isUnitInStaffScope(existing().unit)
+          )
+        );
+      allow create: if isSignedIn()
+        && isValidId(docId)
+        && isValidPortalDocument(incoming(), docId)
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            isNonReadOnlyStaff()
+            && isUnitInStaffScope(incoming().unit)
+            && isNonTerminalContributorStage(incoming().stage)
+            && incoming().sequenceNumber == 0
+            && (
+              (isNoNumberCategory(incoming().category) && incoming().docNumber == '')
+              || (isPreNumberingCategory(incoming().category) && hasIssuedNumberingRequest(incoming()))
+              || (
+                !isNoNumberCategory(incoming().category)
+                && !isPreNumberingCategory(incoming().category)
+                && incoming().docNumber in ['Menunggu Penomoran QR', 'DRAFT']
+              )
+            )
+          )
+        );
+      allow update: if isSignedIn()
+        && isValidId(docId)
+        && isValidPortalDocument(incoming(), docId)
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Tier 1: Admin QR full controlled update (includes terminal-state override)
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'docNumber', 'sequenceNumber', 'title', 'category', 'unit', 'version',
+              'inputType', 'description', 'tags', 'stage', 'workflowSubStatus', 'visibility',
+              'effectiveDate', 'expiryDate', 'lastReviewedAt', 'distributed', 'socialized',
+              'documentYear', 'hasUploadedPdf', 'socializationStatus',
+              'wordFileName', 'pdfFileName', 'numberingRequestId', 'updatedAt'
+            ])
+          )
+          ||
+          // Tier 2: Non-read-only document owner editing non-archived draft/workflow fields (no self-release/archive)
+          (
+            existing().stage != 'archived'
+            && existing().ownerUid == request.auth.uid
+            && isNonTerminalContributorStage(incoming().stage)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'description', 'tags', 'version', 'stage', 'workflowSubStatus',
+              'effectiveDate', 'expiryDate', 'documentYear', 'hasUploadedPdf',
+              'socializationStatus', 'wordFileName', 'pdfFileName', 'updatedAt'
+            ])
+            && isNonReadOnlyStaff()
+          )
+          ||
+          // Tier 3: Unit-scoped staff completing annual review or socialization on non-archived document
+          (
+            existing().stage != 'archived'
+            && isNonReadOnlyStaff()
+            && isUnitInStaffScope(existing().unit)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'lastReviewedAt', 'socialized', 'socializationStatus', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isSignedIn() && isValidId(docId) && isAdmin();
+    }
+
+    // 6. /portal_notifications/{notifId} (Immutable real-time workflow & numbering alerts, unit-scoped)
+    match /portal_notifications/{notifId} {
+      allow get: if isSignedIn()
+        && isValidId(notifId)
+        && (
+          isAdmin()
+          || isDirektur()
+          || (isActiveStaff() && existing().ownerUid == request.auth.uid)
+          || isUnitInStaffScope(existing().unit)
+        );
+      allow list: if isAuthenticatedUser()
+        && (
+          isAdmin()
+          || isDirektur()
+          || (isActiveStaff() && existing().ownerUid == request.auth.uid)
+          || isUnitInStaffScope(existing().unit)
+        );
+      allow create: if isSignedIn()
+        && isValidId(notifId)
+        && isValidPortalNotification(incoming(), notifId)
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && (isAdmin() || (isNonReadOnlyStaff() && isUnitInStaffScope(incoming().unit)));
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidId(notifId) && isAdmin();
+    }
+
+    // 7. /numbering_requests/{reqId} (Pre-numbering gate to Admin QR for Pedoman, Panduan, SK)
+    match /numbering_requests/{reqId} {
+      allow get: if isSignedIn()
+        && isValidId(reqId)
+        && (
+          isAdmin()
+          || isDirektur()
+          || (isActiveStaff() && existing().ownerUid == request.auth.uid)
+          || isUnitInStaffScope(existing().unit)
+        );
+      allow list: if isAuthenticatedUser()
+        && (
+          isAdmin()
+          || isDirektur()
+          || (isActiveStaff() && existing().ownerUid == request.auth.uid)
+          || isUnitInStaffScope(existing().unit)
+        );
+      allow create: if isSignedIn()
+        && isValidId(reqId)
+        && isValidNumberingRequest(incoming(), reqId)
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin()
+          || (
+            isNonReadOnlyStaff()
+            && isUnitInStaffScope(incoming().unit)
+            && incoming().status == 'menunggu'
+            && !('issuedDocNumber' in incoming())
+            && !('rejectionReason' in incoming())
+            && !('processedByUserId' in incoming())
+            && !('processedByName' in incoming())
+            && !('processedAt' in incoming())
+          )
+        );
+      allow update: if isSignedIn()
+        && isValidId(reqId)
+        && isValidNumberingRequest(incoming(), reqId)
+        && incoming().id == existing().id
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().category == existing().category
+        && incoming().unit == existing().unit
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Tier 1: Only Admin QR can issue a document number or reject with mandatory reason
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'issuedDocNumber', 'rejectionReason',
+              'processedByUserId', 'processedByName', 'processedAt',
+              'usedDocumentId', 'updatedAt'
+            ])
+            && (
+              incoming().status != 'diterbitkan'
+              || ('issuedDocNumber' in incoming() && incoming().issuedDocNumber.size() >= 1)
+            )
+            && (
+              incoming().status != 'ditolak'
+              || ('rejectionReason' in incoming() && incoming().rejectionReason.size() >= 1)
+            )
+          )
+          ||
+          // Tier 2: Unit requester linking usedDocumentId after Admin QR issued the number
+          (
+            isNonReadOnlyStaff()
+            && existing().status == 'diterbitkan'
+            && incoming().status == 'diterbitkan'
+            && (existing().ownerUid == request.auth.uid || isUnitInStaffScope(existing().unit))
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'usedDocumentId', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isSignedIn() && isValidId(reqId) && isAdmin();
+    }
+
+    // 8. /document_reviews/{reviewId} (Annual document review logs & QR approval state, unit-scoped)
+    match /document_reviews/{reviewId} {
+      allow get: if isSignedIn()
+        && isValidId(reviewId)
+        && (
+          isAdmin()
+          || isDirektur()
+          || (isActiveStaff() && existing().ownerUid == request.auth.uid)
+          || isUnitInStaffScope(existing().unit)
+        );
+      allow list: if isAuthenticatedUser()
+        && (
+          isAdmin()
+          || isDirektur()
+          || (isActiveStaff() && existing().ownerUid == request.auth.uid)
+          || isUnitInStaffScope(existing().unit)
+        );
+      allow create: if isSignedIn()
+        && isValidId(reviewId)
+        && isValidDocumentReview(incoming(), reviewId)
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && (isAdmin() || (isNonReadOnlyStaff() && isUnitInStaffScope(incoming().unit)));
+      allow update: if isSignedIn()
+        && isValidId(reviewId)
+        && isAdmin()
+        && isValidDocumentReview(incoming(), reviewId)
+        && incoming().id == existing().id
+        && incoming().docId == existing().docId
+        && incoming().unit == existing().unit
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'workflowStatus', 'qrDecision', 'qrApprovedBy', 'qrApprovedAt',
+          'qrFollowUpNote', 'statusAfterApproval', 'approvedPdfFileName',
+          'formFileName', 'notes', 'recommendation', 'updatedAt'
+        ]);
+      allow delete: if isSignedIn() && isValidId(reviewId) && isAdmin();
+    }
+
+    // 9. /portal_settings/{settingId} (Admin QR configurable portal settings; single-doc get only)
+    match /portal_settings/{settingId} {
+      allow get: if isSignedIn()
+        && isValidId(settingId)
+        && (isAdmin() || isActiveStaff());
+      allow list: if false;
+      allow create: if isSignedIn()
+        && isValidId(settingId)
+        && isValidPortalSetting(incoming(), settingId)
+        && incoming().ownerUid == request.auth.uid
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isSignedIn()
+        && isValidId(settingId)
+        && isValidPortalSetting(incoming(), settingId)
+        && incoming().id == existing().id
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'nearExpiryDays', 'updatedBy', 'updatedAtIso', 'ownerUid', 'updatedAt'
+        ])
+        && isAdmin();
+      allow delete: if false;
+    }
+  }
+}

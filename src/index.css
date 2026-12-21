@@ -1,0 +1,515 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: -apple-system, BlinkMacSystemFont, "Plus Jakarta Sans", "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Official Mayapada Hospital Kuningan (MHKN) Palette */
+  --color-mayapada-blue: #0065a4;
+  --color-mayapada-blue-dark: #004e82;
+  --color-mayapada-sky: #0ea5e9;
+  --color-mayapada-green: #00a63e;
+  --color-mayapada-green-bright: #16a34a;
+  --color-mayapada-canvas: #f0f6fc;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+    background-color: #f0f6fc;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    overflow-x: hidden;
+    background-color: #f0f6fc;
+    color: #0f172a;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Hide rigid browser scrollbars while keeping smooth horizontal touch/wheel scroll */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* Subtle thin scrollbar for dashboard monitoring tables & lists */
+.dashboard-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(0, 101, 164, 0.24) transparent;
+}
+.dashboard-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.dashboard-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.dashboard-scroll::-webkit-scrollbar-thumb {
+  background: rgba(0, 101, 164, 0.22);
+  border-radius: 9999px;
+}
+.dashboard-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 101, 164, 0.38);
+}
+
+/* Apple iOS Liquid Glass / Frosted Glass (Light Vibrancy) Material */
+.ios-glass,
+.glass-panel {
+  background: linear-gradient(
+    145deg,
+    rgba(255, 255, 255, 0.72) 0%,
+    rgba(255, 255, 255, 0.56) 100%
+  );
+  backdrop-filter: blur(28px) saturate(165%);
+  -webkit-backdrop-filter: blur(28px) saturate(165%);
+  border: 1px solid rgba(255, 255, 255, 0.8);
+  box-shadow:
+    0 8px 32px rgba(0, 101, 164, 0.08),
+    inset 0 1px 1px rgba(255, 255, 255, 0.92);
+  border-radius: 24px;
+}
+
+.ios-glass-subtle {
+  background: rgba(255, 255, 255, 0.52);
+  backdrop-filter: blur(22px) saturate(150%);
+  -webkit-backdrop-filter: blur(22px) saturate(150%);
+  border: 1px solid rgba(255, 255, 255, 0.78);
+  box-shadow:
+    0 4px 20px rgba(0, 101, 164, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+
+/* iOS Sheet / Vibrancy Modal Surface */
+.ios-sheet {
+  background: linear-gradient(
+    160deg,
+    rgba(255, 255, 255, 0.88) 0%,
+    rgba(248, 252, 255, 0.82) 100%
+  );
+  backdrop-filter: blur(42px) saturate(180%);
+  -webkit-backdrop-filter: blur(42px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  box-shadow:
+    0 24px 64px rgba(0, 78, 130, 0.16),
+    0 4px 16px rgba(0, 101, 164, 0.08),
+    inset 0 1px 1px rgba(255, 255, 255, 0.96);
+  border-radius: 32px;
+}
+
+/* iOS Segmented Control Container */
+.ios-segmented {
+  background: rgba(255, 255, 255, 0.48);
+  backdrop-filter: blur(24px) saturate(155%);
+  -webkit-backdrop-filter: blur(24px) saturate(155%);
+  border: 1px solid rgba(255, 255, 255, 0.78);
+  box-shadow:
+    0 4px 18px rgba(0, 101, 164, 0.06),
+    inset 0 1px 1px rgba(255, 255, 255, 0.85);
+  border-radius: 9999px;
+}
+
+/* Subtle translucent grid pattern for Frosted Hero Banners */
+.hero-grid-pattern {
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.09) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.09) 1px, transparent 1px);
+  background-size: 28px 28px;
+}
+
+/* iOS Luminous Mesh Wallpaper floating ambient blobs */
+@keyframes meshFloatA {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(42px, -30px, 0) scale(1.09);
+  }
+}
+
+@keyframes meshFloatB {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(-46px, 34px, 0) scale(1.12);
+  }
+}
+
+@keyframes meshFloatC {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(28px, 38px, 0) scale(0.95);
+  }
+}
+
+@keyframes meshFloatD {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(-30px, -24px, 0) scale(1.06);
+  }
+}
+
+.animate-aurora-a {
+  animation: meshFloatA 20s ease-in-out infinite;
+}
+
+.animate-aurora-b {
+  animation: meshFloatB 24s ease-in-out infinite;
+}
+
+.animate-aurora-c {
+  animation: meshFloatC 28s ease-in-out infinite;
+}
+
+.animate-aurora-d {
+  animation: meshFloatD 22s ease-in-out infinite;
+}
+
+/* Gentle breathing motion for Dashboard KPI cards */
+@keyframes kpiFloat {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-2.5px);
+  }
+}
+
+.animate-kpi-breathe {
+  animation: kpiFloat 6.5s ease-in-out infinite;
+}
+
+/* Luminous shimmer sweep on hover for pill CTAs */
+.btn-shimmer {
+  position: relative;
+  overflow: hidden;
+}
+
+.btn-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-125%) skewX(-18deg);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.58) 50%,
+    transparent 100%
+  );
+  transition: transform 0.65s cubic-bezier(0.16, 1, 0.3, 1);
+  pointer-events: none;
+}
+
+.btn-shimmer:hover::after {
+  transform: translateX(125%) skewX(-18deg);
+}
+
+/* Biometric Scanner Sweep Line */
+@keyframes bioScanSweep {
+  0% {
+    transform: translateY(-32px);
+    opacity: 0.25;
+  }
+  50% {
+    transform: translateY(32px);
+    opacity: 0.95;
+  }
+  100% {
+    transform: translateY(-32px);
+    opacity: 0.25;
+  }
+}
+
+.animate-bio-sweep {
+  animation: bioScanSweep 1.6s ease-in-out infinite;
+}
+
+/* Subtle one-shot notification bell shake (does not loop or blink continuously) */
+@keyframes bellRing {
+  0%, 100% {
+    transform: rotate(0deg);
+  }
+  15% {
+    transform: rotate(14deg);
+  }
+  30% {
+    transform: rotate(-12deg);
+  }
+  45% {
+    transform: rotate(9deg);
+  }
+  60% {
+    transform: rotate(-6deg);
+  }
+  75% {
+    transform: rotate(3deg);
+  }
+}
+
+.animate-bell-ring {
+  transform-origin: top center;
+  animation: bellRing 0.75s ease-in-out 1;
+}
+
+/* Gentle, calm celestial animations for Dashboard Hero Banner (disabled under prefers-reduced-motion) */
+@keyframes heroSunFloat {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-2.5px);
+  }
+}
+
+@keyframes heroRaySpin {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes heroCloudDrift {
+  0%, 100% {
+    transform: translateX(0px);
+  }
+  50% {
+    transform: translateX(3px);
+  }
+}
+
+@keyframes heroStarTwinkle {
+  0%, 100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.animate-hero-sun-float {
+  animation: heroSunFloat 7s ease-in-out infinite;
+}
+
+.animate-hero-ray-spin {
+  animation: heroRaySpin 48s linear infinite;
+}
+
+.animate-hero-cloud-drift {
+  animation: heroCloudDrift 11s ease-in-out infinite;
+}
+
+.animate-hero-star-twinkle {
+  animation: heroStarTwinkle 4.5s ease-in-out infinite;
+}
+
+.animate-hero-star-twinkle-delayed {
+  animation: heroStarTwinkle 5.5s ease-in-out 1.8s infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* ============================================================================
+   SIKENDI Deep Blue Corporate & Teal Design Tokens
+   Applied to the 6 target pages (Document Management, Project, Daftar Akun,
+   Timesheets, Document Audit Log, Sinkronisasi Database) and shared sidebar.
+   ============================================================================ */
+:root {
+  --sikendi-navy: #0b3a75;
+  --sikendi-navy-deep: #072956;
+  --sikendi-blue: #145da0;
+  --sikendi-blue-bright: #1f7bc4;
+  --sikendi-cyan: #0ea5c6;
+  --sikendi-teal: #14a3a0;
+  --sikendi-teal-bright: #18b8b0;
+  --sikendi-blue-soft: #ebf5fc;
+  --sikendi-blue-border: rgba(11, 58, 117, 0.24);
+
+  --sikendi-banner-gradient: linear-gradient(
+    102deg,
+    #0b3a75 0%,
+    #0e4e94 34%,
+    #1f7bc4 68%,
+    #14a3a0 100%
+  );
+  --sikendi-primary-gradient: linear-gradient(
+    100deg,
+    #0b3a75 0%,
+    #1764b2 58%,
+    #14a3a0 100%
+  );
+  --sikendi-primary-gradient-hover: linear-gradient(
+    100deg,
+    #072956 0%,
+    #12549a 58%,
+    #0f8c89 100%
+  );
+  --sikendi-nav-active-gradient: linear-gradient(
+    100deg,
+    #0b3a75 0%,
+    #1a6cb8 68%,
+    #14a3a0 100%
+  );
+}
+
+/* Shared Hero Banner Surface across all 6 SIKENDI modules */
+.sikendi-banner-surface {
+  background-color: var(--sikendi-navy);
+  background-image:
+    radial-gradient(
+      115% 155% at 100% 108%,
+      rgba(20, 163, 160, 0.92) 0%,
+      rgba(14, 165, 198, 0.44) 40%,
+      transparent 70%
+    ),
+    radial-gradient(
+      72% 120% at 82% 14%,
+      rgba(31, 123, 196, 0.56) 0%,
+      transparent 64%
+    ),
+    var(--sikendi-banner-gradient);
+  box-shadow:
+    0 14px 36px rgba(11, 58, 117, 0.24),
+    inset 0 1px 1px rgba(255, 255, 255, 0.34);
+}
+
+/* Shared Primary Corporate Blue -> Teal Button / Active Pill */
+.sikendi-btn-primary {
+  background-color: var(--sikendi-navy);
+  background-image: var(--sikendi-primary-gradient);
+  box-shadow: 0 6px 18px rgba(11, 58, 117, 0.24);
+}
+
+.sikendi-btn-primary:hover {
+  background-image: var(--sikendi-primary-gradient-hover);
+}
+
+/* Shared Sidebar Active Navigation Pill */
+.sikendi-nav-active {
+  background-color: var(--sikendi-navy);
+  background-image: var(--sikendi-nav-active-gradient);
+  box-shadow: 0 6px 20px rgba(11, 58, 117, 0.3);
+}
+
+/* Shared Soft Blue-Teal Corporate Badge */
+.sikendi-badge-blue {
+  background-color: rgba(11, 58, 117, 0.1);
+  color: var(--sikendi-navy);
+  border-color: rgba(31, 123, 196, 0.28);
+}
+
+/* Scoped Blue-Only Harmonization for the 6 Target Pages
+   Leaves green (#00A63E / emerald), amber/yellow, red/rose, white cards,
+   and neutral table text completely untouched. */
+[data-sikendi-corporate="true"] .bg-\[\#0065A4\] {
+  background-color: var(--sikendi-navy);
+  background-image: var(--sikendi-primary-gradient);
+}
+
+[data-sikendi-corporate="true"] .hover\:bg-\[\#004E82\]:hover,
+[data-sikendi-corporate="true"] .hover\:bg-\[\#0065A4\]:hover {
+  background-color: var(--sikendi-navy-deep);
+  background-image: var(--sikendi-primary-gradient-hover);
+}
+
+[data-sikendi-corporate="true"] .bg-\[\#0065A4\]\/10,
+[data-sikendi-corporate="true"] .bg-\[\#0065A4\]\/12 {
+  background-color: rgba(11, 58, 117, 0.1);
+}
+
+[data-sikendi-corporate="true"] .bg-\[\#0065A4\]\/\[0\.05\],
+[data-sikendi-corporate="true"] .bg-\[\#0065A4\]\/\[0\.04\] {
+  background-color: rgba(11, 58, 117, 0.05);
+}
+
+[data-sikendi-corporate="true"] .hover\:bg-\[\#0065A4\]\/\[0\.03\]:hover,
+[data-sikendi-corporate="true"] .hover\:bg-\[\#0065A4\]\/10:hover,
+[data-sikendi-corporate="true"] .hover\:bg-\[\#0065A4\]\/15:hover {
+  background-color: rgba(11, 58, 117, 0.08);
+}
+
+[data-sikendi-corporate="true"] .from-\[\#0065A4\].to-\[\#00A63E\],
+[data-sikendi-corporate="true"] .from-\[\#0065A4\].to-\[\#0284C7\],
+[data-sikendi-corporate="true"] .from-\[\#0065A4\].to-\[\#0EA5E9\] {
+  --tw-gradient-from: #0b3a75;
+  --tw-gradient-via: #1f7bc4;
+  --tw-gradient-to: #14a3a0;
+  background-image: var(--sikendi-primary-gradient);
+}
+
+[data-sikendi-corporate="true"] .hover\:from-\[\#0065A4\].hover\:to-\[\#00A63E\]:hover {
+  background-image: var(--sikendi-primary-gradient);
+}
+
+[data-sikendi-corporate="true"] .text-\[\#0065A4\] {
+  color: var(--sikendi-navy);
+}
+
+[data-sikendi-corporate="true"] .text-\[\#004E82\] {
+  color: var(--sikendi-navy);
+}
+
+[data-sikendi-corporate="true"] .hover\:text-\[\#0065A4\]:hover,
+[data-sikendi-corporate="true"] .hover\:text-\[\#004E82\]:hover,
+[data-sikendi-corporate="true"] .group:hover .group-hover\:text-\[\#0065A4\] {
+  color: var(--sikendi-blue-bright);
+}
+
+[data-sikendi-corporate="true"] .hover\:text-white:hover {
+  color: #ffffff;
+}
+
+[data-sikendi-corporate="true"] .border-\[\#0065A4\],
+[data-sikendi-corporate="true"] .border-\[\#004E82\] {
+  border-color: var(--sikendi-navy);
+}
+
+[data-sikendi-corporate="true"] .border-\[\#0065A4\]\/20,
+[data-sikendi-corporate="true"] .border-\[\#0065A4\]\/25,
+[data-sikendi-corporate="true"] .border-\[\#0065A4\]\/30,
+[data-sikendi-corporate="true"] .border-\[\#0065A4\]\/35 {
+  border-color: rgba(20, 93, 160, 0.28);
+}
+
+[data-sikendi-corporate="true"] .hover\:border-\[\#0065A4\]:hover,
+[data-sikendi-corporate="true"] .hover\:border-\[\#0065A4\]\/35:hover,
+[data-sikendi-corporate="true"] .hover\:border-\[\#0065A4\]\/40:hover,
+[data-sikendi-corporate="true"] .focus\:border-\[\#0065A4\]:focus {
+  border-color: var(--sikendi-blue-bright);
+}
+
+[data-sikendi-corporate="true"] .hover\:border-transparent:hover {
+  border-color: transparent;
+}
+
+[data-sikendi-corporate="true"] .focus\:ring-\[\#0065A4\]\/15:focus,
+[data-sikendi-corporate="true"] .focus\:ring-\[\#0065A4\]\/20:focus {
+  --tw-ring-color: rgba(31, 123, 196, 0.22);
+}
+
+[data-sikendi-corporate="true"] .accent-\[\#0065A4\] {
+  accent-color: var(--sikendi-navy);
+}
+
