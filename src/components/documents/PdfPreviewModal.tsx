@@ -105,22 +105,29 @@ export const PdfPreviewModal: React.FC<PdfPreviewModalProps> = ({
         if (signedOrPostCcBase64) {
           bytes = base64ToUint8Array(signedOrPostCcBase64);
         } else {
-          // Single source of truth: always render form-based SPO & Kebijakan PDF fresh from canonical docNumber
-          const syncedSpo = getSyncedSpoData(doc);
-          const syncedKebijakan = getSyncedKebijakanData(doc);
-          if (syncedSpo) {
-            const spoDataUri = await generateSpoPdfDataUri(syncedSpo);
-            bytes = base64ToUint8Array(spoDataUri);
-          } else if (syncedKebijakan) {
-            const kbDataUri = await generateKebijakanPdfDataUri(syncedKebijakan);
-            bytes = base64ToUint8Array(kbDataUri);
+          const explicitLegacyBase64 = doc.legacyPdfUploadedAt
+            ? await resolveDocBinary(doc.id, 'draft_pdf')
+            : null;
+          if (explicitLegacyBase64) {
+            bytes = base64ToUint8Array(explicitLegacyBase64);
           } else {
-            const draftBase64 =
-              doc.pdfFileBase64 ||
-              doc.uploadedPdfBase64 ||
-              (await resolveDocBinary(doc.id, 'draft_pdf'));
-            if (draftBase64) {
-              bytes = base64ToUint8Array(draftBase64);
+            // Single source of truth: render form-based SPO & Kebijakan PDF fresh from canonical docNumber
+            const syncedSpo = getSyncedSpoData(doc);
+            const syncedKebijakan = getSyncedKebijakanData(doc);
+            if (syncedSpo) {
+              const spoDataUri = await generateSpoPdfDataUri(syncedSpo);
+              bytes = base64ToUint8Array(spoDataUri);
+            } else if (syncedKebijakan) {
+              const kbDataUri = await generateKebijakanPdfDataUri(syncedKebijakan);
+              bytes = base64ToUint8Array(kbDataUri);
+            } else {
+              const draftBase64 =
+                doc.pdfFileBase64 ||
+                doc.uploadedPdfBase64 ||
+                (await resolveDocBinary(doc.id, 'draft_pdf'));
+              if (draftBase64) {
+                bytes = base64ToUint8Array(draftBase64);
+              }
             }
           }
         }
@@ -204,6 +211,7 @@ export const PdfPreviewModal: React.FC<PdfPreviewModalProps> = ({
     doc?.version,
     doc?.pdfSyncVersion,
     doc?.docNumberUpdatedAt,
+    doc?.legacyPdfUploadedAt,
     latestRevisionCount,
     historyCount,
     resolveDocBinary,

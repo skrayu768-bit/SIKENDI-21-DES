@@ -24,6 +24,7 @@ import {
   Search,
   ShieldCheck,
   Stethoscope,
+  Upload,
   X,
 } from 'lucide-react';
 import { useAppStore } from '../../context/AppStore';
@@ -70,6 +71,7 @@ import {
 } from '../../utils/kebijakanGenerator';
 import { DocumentDetailModal } from './DocumentDetailModal';
 import { PdfPreviewModal } from './PdfPreviewModal';
+import { LegacyPdfUploadModal, hasUploadedOrStoredPdf } from './LegacyPdfUploadModal';
 import { useServerWibClock } from '../../hooks/useServerWibClock';
 import { getWibDateKey } from '../../utils/wibTime';
 
@@ -151,6 +153,7 @@ export const DocumentFilesTab: React.FC = () => {
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedDocId, setSelectedDocId] = useState<string | null>(null);
   const [previewDocId, setPreviewDocId] = useState<string | null>(null);
+  const [uploadPdfDocId, setUploadPdfDocId] = useState<string | null>(null);
 
   useEffect(() => {
     if (Object.keys(filesPreset).length === 0) return;
@@ -230,6 +233,13 @@ export const DocumentFilesTab: React.FC = () => {
     () => visibleDocuments.find((d) => d.id === previewDocId) ?? null,
     [visibleDocuments, previewDocId]
   );
+
+  const uploadPdfDoc = useMemo(
+    () => visibleDocuments.find((d) => d.id === uploadPdfDocId) ?? null,
+    [visibleDocuments, uploadPdfDocId]
+  );
+
+  const canUploadLegacyPdf = currentUser?.role === 'admin_qr';
 
   // Per-division & per-folder overview metrics (only show compliance attention badges for in-scope units)
   const divisionDirectorySections = useMemo(() => {
@@ -843,6 +853,17 @@ export const DocumentFilesTab: React.FC = () => {
                                 <Download className="w-3 h-3" />
                                 <span>PDF</span>
                               </button>
+                              {canUploadLegacyPdf && (
+                                <button
+                                  type="button"
+                                  onClick={() => setUploadPdfDocId(doc.id)}
+                                  title={hasUploadedOrStoredPdf(doc) ? 'Ganti file PDF' : 'Unggah file PDF'}
+                                  className="inline-flex items-center gap-1 rounded-full border border-[#0065A4]/30 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#004E82] hover:bg-[#0065A4] hover:text-white transition-all whitespace-nowrap"
+                                >
+                                  <Upload className="w-3 h-3" />
+                                  <span>{hasUploadedOrStoredPdf(doc) ? 'Ganti PDF' : 'Unggah PDF'}</span>
+                                </button>
+                              )}
                             </>
                           ) : (
                             <span className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-100 px-2.5 py-1 text-[10px] font-medium text-slate-500">
@@ -1466,6 +1487,17 @@ export const DocumentFilesTab: React.FC = () => {
                                       <Download className="w-3 h-3" />
                                       <span>PDF</span>
                                     </button>
+                                    {canUploadLegacyPdf && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setUploadPdfDocId(doc.id)}
+                                        title={hasUploadedOrStoredPdf(doc) ? 'Ganti file PDF' : 'Unggah file PDF'}
+                                        className="inline-flex items-center gap-1 rounded-full border border-[#0065A4]/30 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#004E82] hover:bg-[#0065A4] hover:text-white transition-all whitespace-nowrap"
+                                      >
+                                        <Upload className="w-3 h-3" />
+                                        <span>{hasUploadedOrStoredPdf(doc) ? 'Ganti PDF' : 'Unggah PDF'}</span>
+                                      </button>
+                                    )}
                                   </>
                                 ) : (
                                   <span className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-100 px-2.5 py-1 text-[10px] font-medium text-slate-500">
@@ -1574,6 +1606,16 @@ export const DocumentFilesTab: React.FC = () => {
                                 <Download className="w-3 h-3" />
                                 <span>PDF</span>
                               </button>
+                              {canUploadLegacyPdf && (
+                                <button
+                                  type="button"
+                                  onClick={() => setUploadPdfDocId(doc.id)}
+                                  className="inline-flex items-center gap-1 rounded-full border border-[#0065A4]/30 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#004E82]"
+                                >
+                                  <Upload className="w-3 h-3" />
+                                  <span>{hasUploadedOrStoredPdf(doc) ? 'Ganti PDF' : 'Unggah PDF'}</span>
+                                </button>
+                              )}
                             </>
                           ) : (
                             <span className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-100 px-2.5 py-1 text-[10px] font-medium text-slate-500">
@@ -1602,6 +1644,7 @@ export const DocumentFilesTab: React.FC = () => {
 
       <DocumentDetailModal document={selectedDoc} onClose={() => setSelectedDocId(null)} />
       <PdfPreviewModal document={previewDoc} onClose={() => setPreviewDocId(null)} />
+      <LegacyPdfUploadModal document={uploadPdfDoc} onClose={() => setUploadPdfDocId(null)} />
     </div>
   );
 };

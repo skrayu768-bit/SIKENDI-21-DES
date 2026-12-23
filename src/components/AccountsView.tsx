@@ -1338,16 +1338,19 @@ export const AccountsView: React.FC = () => {
                 <ShieldCheck className="w-5 h-5 text-[#0065A4] shrink-0 mt-0.5" />
                 <div className="text-xs space-y-1 min-w-0">
                   <p className="font-bold text-slate-900">
-                    Akun Trial Arro (12 Akun Resmi di Firebase) ·{' '}
+                    Akun Trial Arro (Opsional · Contoh Awal) ·{' '}
                     <span className="text-[#0065A4]">
                       {trialAccountsFirebaseCount}/{TRIAL_ARRO_ACCOUNTS.length} aktif di Firebase
+                    </span>{' '}
+                    <span className="text-slate-500 font-medium">
+                      · Total akun terdaftar: {users.length} (tanpa batas jumlah)
                     </span>
                   </p>
                   <p className="text-slate-600 leading-relaxed">
-                    Mengaktifkan 12 akun uji coba (Admin QR, Kadep/Kadiv, Kanit tiap unit, dan Staf
-                    IGD view-only) ke <strong>Firebase Authentication &amp; Firestore</strong>{' '}
-                    dengan wewenang unit masing-masing tanpa menghapus atau mengubah akun lain yang
-                    sudah ada.
+                    Bagian ini hanya alat bantu untuk mengaktifkan 12 akun contoh awal ke{' '}
+                    <strong>Firebase Authentication &amp; Firestore</strong>. Admin QR dapat
+                    menambahkan akun karyawan baru dalam jumlah berapa pun melalui tombol{' '}
+                    <strong>Tambah Akun</strong> tanpa menghapus atau mengubah akun yang sudah ada.
                   </p>
                 </div>
               </div>

@@ -19,6 +19,7 @@ import {
   ShieldCheck,
   Stamp,
   Trash2,
+  Upload,
   Users,
   X,
 } from 'lucide-react';
@@ -64,6 +65,7 @@ import {
   processOfficialCcForDocument,
 } from '../../utils/ccStampService';
 import { EmbeddedPdfViewer } from './EmbeddedPdfViewer';
+import { LegacyPdfUploadModal, hasUploadedOrStoredPdf } from './LegacyPdfUploadModal';
 import { formatWibDateOnly, formatWibDateTime } from '../../utils/wibTime';
 import {
   formatIsoDateToSlash,
@@ -201,6 +203,7 @@ export const DocumentDetailModal: React.FC<DocumentDetailModalProps> = ({
   }, [doc, onClose]);
 
   const isAdminQr = currentUser?.role === 'admin_qr';
+  const [showUploadPdfModal, setShowUploadPdfModal] = useState(false);
   const docRequiresCc = doc ? getDocumentWorkflowPolicy(doc.category).requiresControlCopy : false;
   const canSeeControlCopy =
     currentUser && docRequiresCc ? canViewControlCopyAnalytics(currentUser) : false;
@@ -775,6 +778,16 @@ export const DocumentDetailModal: React.FC<DocumentDetailModalProps> = ({
                         <Download className="w-3.5 h-3.5" />
                         <span>Unduh PDF</span>
                       </button>
+                      {isAdminQr && (
+                        <button
+                          type="button"
+                          onClick={() => setShowUploadPdfModal(true)}
+                          className="inline-flex items-center gap-1.5 rounded-full border border-[#0065A4]/30 bg-white px-3.5 py-1.5 text-xs font-semibold text-[#004E82] hover:bg-[#0065A4] hover:text-white transition-all whitespace-nowrap"
+                        >
+                          <Upload className="w-3.5 h-3.5" />
+                          <span>{hasUploadedOrStoredPdf(doc) ? 'Ganti PDF' : 'Unggah PDF'}</span>
+                        </button>
+                      )}
                       {doc.externalLink && (
                         <a
                           href={doc.externalLink}
@@ -1972,6 +1985,10 @@ export const DocumentDetailModal: React.FC<DocumentDetailModalProps> = ({
           )}
         </div>
       </motion.div>
+      <LegacyPdfUploadModal
+        document={showUploadPdfModal ? doc : null}
+        onClose={() => setShowUploadPdfModal(false)}
+      />
     </motion.div>,
     window.document.body
   );

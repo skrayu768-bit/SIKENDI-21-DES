@@ -39,6 +39,11 @@ import {
   handleReadQrReviewPdf,
   handleSaveQrReviewPdf,
 } from './src/server/reviewPdfAccess.ts';
+import {
+  handleListLegacyDocumentPdfs,
+  handleReadLegacyDocumentPdf,
+  handleUploadLegacyDocumentPdf,
+} from './src/server/documentPdfAccess.ts';
 
 const VALID_ROLES = new Set<UserRole>(['admin_qr', 'kanit', 'kadep', 'kadiv', 'direktur']);
 const VALID_CATEGORIES = new Set<DocumentCategory>([
@@ -403,6 +408,59 @@ async function createServer() {
       res,
       store: accountStore,
       storageDir: REVIEW_PDF_STORAGE_DIR,
+    });
+  });
+
+  const LEGACY_PDF_STORAGE_DIR = path.resolve(__dirname, 'data', 'legacy-pdfs');
+
+  app.get('/api/document-pdf/manifest', async (req, res) => {
+    await handleListLegacyDocumentPdfs({
+      req,
+      res,
+      store: accountStore,
+      storageDir: LEGACY_PDF_STORAGE_DIR,
+    });
+  });
+
+  app.post(
+    '/api/document-pdf/:docId',
+    express.raw({ type: 'application/pdf', limit: '20mb' }),
+    async (req, res) => {
+      await handleUploadLegacyDocumentPdf({
+        req,
+        res,
+        store: accountStore,
+        storageDir: LEGACY_PDF_STORAGE_DIR,
+      });
+    }
+  );
+
+  app.use(
+    '/api/document-pdf',
+    (
+      err: { type?: string; status?: number },
+      _req: express.Request,
+      res: express.Response,
+      next: express.NextFunction
+    ) => {
+      if (err && (err.type === 'entity.too.large' || err.status === 413)) {
+        res.setHeader('Cache-Control', 'no-store');
+        res.status(413).json({
+          ok: false,
+          error: 'Ukuran file PDF melebihi batas maksimum 20 MB.',
+        });
+        return;
+      }
+      next(err);
+    }
+  );
+
+  app.get('/api/document-pdf/:docId', async (req, res) => {
+    await handleReadLegacyDocumentPdf({
+      req,
+      res,
+      store: accountStore,
+      storageDir: LEGACY_PDF_STORAGE_DIR,
     });
   });
 

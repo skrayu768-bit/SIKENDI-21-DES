@@ -18,17 +18,24 @@ import {
   deleteDoc,
   deleteField,
   doc,
+  documentId,
   getDoc,
   getDocFromServer,
   getDocs,
   getFirestore,
   limit,
   onSnapshot,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
+  startAfter,
   updateDoc,
   where,
+  type DocumentData,
+  type Query,
+  type QueryDocumentSnapshot,
+  type QuerySnapshot,
   type Unsubscribe,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
@@ -688,12 +695,42 @@ export async function resolveFirebasePortalIdentity(
   };
 }
 
+const ACCOUNTS_PAGE_SIZE = 200;
+const ACCOUNTS_MAX_PAGES = 250; // Guard terhadap loop tak terbatas (hingga 50.000 akun)
+const ACCOUNTS_LIVE_WINDOW = 500;
+
 export async function listFirestoreAccounts(): Promise<UserAccount[]> {
   if (!auth.currentUser) return [];
   const path = 'portal_accounts';
   try {
-    const snap = await getDocs(query(collection(db, path), limit(200)));
-    return snap.docs.map((d) => mapDocToUserAccount(d.id, d.data()));
+    const colRef = collection(db, path);
+    const allItems: UserAccount[] = [];
+    let lastDoc: QueryDocumentSnapshot<DocumentData> | null = null;
+
+    for (let page = 0; page < ACCOUNTS_MAX_PAGES; page += 1) {
+      const q: Query<DocumentData> = lastDoc
+        ? query(
+            colRef,
+            orderBy(documentId()),
+            startAfter(lastDoc),
+            limit(ACCOUNTS_PAGE_SIZE)
+          )
+        : query(colRef, orderBy(documentId()), limit(ACCOUNTS_PAGE_SIZE));
+
+      const snap: QuerySnapshot<DocumentData> = await getDocs(q);
+      for (const d of snap.docs) {
+        allItems.push(mapDocToUserAccount(d.id, d.data()));
+      }
+      if (snap.size < ACCOUNTS_PAGE_SIZE) {
+        break;
+      }
+      lastDoc = snap.docs[snap.docs.length - 1] ?? null;
+      if (!lastDoc) {
+        break;
+      }
+    }
+
+    return allItems;
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
@@ -706,17 +743,43 @@ export function subscribeFirestoreAccounts(
     return () => {};
   }
   const path = 'portal_accounts';
-  const q = query(collection(db, path), limit(200));
-  return onSnapshot(
+  const q = query(
+    collection(db, path),
+    orderBy(documentId()),
+    limit(ACCOUNTS_LIVE_WINDOW)
+  );
+  let active = true;
+  let fullFetchSeq = 0;
+  const unsubscribe = onSnapshot(
     q,
     (snap) => {
+      if (!active) return;
       const items = snap.docs.map((d) => mapDocToUserAccount(d.id, d.data()));
-      onUpdate(items);
+      if (snap.size < ACCOUNTS_LIVE_WINDOW) {
+        onUpdate(items);
+        return;
+      }
+      const seq = ++fullFetchSeq;
+      void listFirestoreAccounts()
+        .then((all) => {
+          if (active && seq === fullFetchSeq) {
+            onUpdate(all);
+          }
+        })
+        .catch(() => {
+          if (active && seq === fullFetchSeq) {
+            onUpdate(items);
+          }
+        });
     },
     (error) => {
       console.error('Firestore portal_accounts listener error:', error.message);
     }
   );
+  return () => {
+    active = false;
+    unsubscribe();
+  };
 }
 
 export function subscribeCurrentUserAccount(

@@ -1952,6 +1952,56 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           };
         });
       }
+
+      // Sync permanent server-stored legacy PDFs manifest so all users see uploaded files across reloads
+      try {
+        const headers: Record<string, string> = {};
+        if (auth.currentUser) {
+          const idToken = await auth.currentUser.getIdToken();
+          if (idToken) headers.Authorization = `Bearer ${idToken}`;
+        } else if (authTokenRef.current) {
+          headers.Authorization = `Bearer ${authTokenRef.current}`;
+        }
+        const manifestRes = await fetch('/api/document-pdf/manifest', {
+          method: 'GET',
+          headers,
+          credentials: 'same-origin',
+        });
+        if (manifestRes.ok) {
+          const json = (await manifestRes.json()) as {
+            ok?: boolean;
+            items?: Record<string, { docId: string; fileName: string; uploadedAt: string; uploadedByName?: string }>;
+          };
+          if (json.ok && json.items && Object.keys(json.items).length > 0) {
+            const manifest = json.items;
+            setState((prev) => {
+              let changed = false;
+              const nextDocs = prev.documents.map((docItem) => {
+                const meta = manifest[docItem.id];
+                if (!meta) return docItem;
+                if (
+                  docItem.hasUploadedPdf &&
+                  docItem.pdfFileName === meta.fileName &&
+                  docItem.legacyPdfUploadedAt === meta.uploadedAt
+                ) {
+                  return docItem;
+                }
+                changed = true;
+                return {
+                  ...docItem,
+                  hasUploadedPdf: true,
+                  pdfFileName: meta.fileName,
+                  legacyPdfUploadedAt: meta.uploadedAt,
+                  legacyPdfUploadedBy: meta.uploadedByName || docItem.legacyPdfUploadedBy,
+                };
+              });
+              return changed ? { ...prev, documents: nextDocs } : prev;
+            });
+          }
+        }
+      } catch {
+        // Non-fatal: UI still loads cached/Firestore metadata
+      }
     } catch {
       // Errors are logged by handleFirestoreError; avoid breaking active UI session
     }
@@ -5850,7 +5900,38 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const resolveDocBinary: AppStoreValue['resolveDocBinary'] = useCallback(async (docId, slot) => {
     const rec = await getVaultFile(buildDocFileVaultKey(docId, slot));
-    return rec?.dataUrl ?? null;
+    if (rec?.dataUrl) return rec.dataUrl;
+    if (slot === 'draft_pdf' || slot === 'signed_pdf') {
+      try {
+        const headers: Record<string, string> = {};
+        if (auth.currentUser) {
+          const idToken = await auth.currentUser.getIdToken();
+          if (idToken) headers.Authorization = `Bearer ${idToken}`;
+        } else if (authTokenRef.current) {
+          headers.Authorization = `Bearer ${authTokenRef.current}`;
+        }
+        const resp = await fetch(`/api/document-pdf/${encodeURIComponent(docId)}`, {
+          method: 'GET',
+          headers,
+          credentials: 'same-origin',
+        });
+        if (resp.ok && (resp.headers.get('content-type') || '').toLowerCase().includes('application/pdf')) {
+          const blob = await resp.blob();
+          const dataUrl = await blobToBase64DataUrl(blob);
+          await putVaultFile({
+            key: buildDocFileVaultKey(docId, 'draft_pdf'),
+            fileName: `${docId}.pdf`,
+            dataUrl,
+            mimeType: 'application/pdf',
+            updatedAt: currentUtcTimestamp(),
+          });
+          return dataUrl;
+        }
+      } catch {
+        // Fallback silently when offline or not stored on server
+      }
+    }
+    return null;
   }, []);
 
   const resolveVaultBinaryByKey: AppStoreValue['resolveVaultBinaryByKey'] = useCallback(async (vaultKey) => {
@@ -8979,27 +9060,77 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       }
       const target = state.documents.find((d) => d.id === docId);
       if (!target) return { ok: false, error: 'Dokumen Master Data tidak ditemukan.' };
-      if (!file.name.toLowerCase().endsWith('.pdf')) {
-        return { ok: false, error: 'File dokumen lama harus berformat PDF (.pdf).' };
+      const mime = (file.type || '').trim().toLowerCase();
+      if (mime && mime !== 'application/pdf') {
+        return { ok: false, error: 'Format file tidak didukung. Pilih file berformat PDF (application/pdf).' };
+      }
+      if (file.size === 0) {
+        return { ok: false, error: 'File PDF kosong atau rusak. Silakan pilih file PDF lain.' };
+      }
+      if (file.size > 20 * 1024 * 1024) {
+        return { ok: false, error: 'Ukuran file PDF melebihi batas maksimum 20 MB.' };
       }
       try {
+        const headerBuf = await file.slice(0, Math.min(1024, file.size)).arrayBuffer();
+        const headerText = new TextDecoder('latin1').decode(headerBuf);
+        if (!headerText.includes('%PDF-')) {
+          return { ok: false, error: 'Isi file bukan dokumen PDF asli. Pastikan file benar-benar PDF yang valid.' };
+        }
+
         const nowLabel = currentUtcTimestamp();
-        const dataUrl = await blobToBase64DataUrl(file);
+        const rawBytes = await file.arrayBuffer();
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/pdf',
+          'X-Pdf-Filename': encodeURIComponent(file.name),
+          'X-Actor-Name': encodeURIComponent(currentUser.name),
+          'X-Requested-With': 'XMLHttpRequest',
+        };
+        if (auth.currentUser) {
+          const idToken = await auth.currentUser.getIdToken();
+          if (idToken) headers.Authorization = `Bearer ${idToken}`;
+        } else if (authTokenRef.current) {
+          headers.Authorization = `Bearer ${authTokenRef.current}`;
+        }
+
+        const uploadResp = await fetch(`/api/document-pdf/${encodeURIComponent(docId)}`, {
+          method: 'POST',
+          headers,
+          body: rawBytes,
+          credentials: 'same-origin',
+        });
+        const uploadJson = (await uploadResp.json().catch(() => ({}))) as {
+          ok?: boolean;
+          error?: string;
+          meta?: { fileName?: string; uploadedAt?: string };
+        };
+        if (!uploadResp.ok || !uploadJson.ok) {
+          return {
+            ok: false,
+            error:
+              uploadJson.error ||
+              'Gagal menyimpan file PDF secara permanen di server. Silakan coba kembali.',
+          };
+        }
+
+        const persistedFileName = uploadJson.meta?.fileName || file.name;
+        const persistedAt = uploadJson.meta?.uploadedAt || nowLabel;
+        const dataUrl = await blobToBase64DataUrl(new Blob([rawBytes], { type: 'application/pdf' }));
         const vaultKey = buildDocFileVaultKey(docId, 'draft_pdf');
         await putVaultFile({
           key: vaultKey,
-          fileName: file.name,
+          fileName: persistedFileName,
           dataUrl,
-          mimeType: file.type || 'application/pdf',
-          updatedAt: nowLabel,
+          mimeType: 'application/pdf',
+          updatedAt: persistedAt,
         });
+
         const updatedDoc: HospitalDocument = {
           ...target,
           hasUploadedPdf: true,
           legacyPdfVaultKey: vaultKey,
-          legacyPdfUploadedAt: nowLabel,
+          legacyPdfUploadedAt: persistedAt,
           legacyPdfUploadedBy: currentUser.name,
-          pdfFileName: file.name,
+          pdfFileName: persistedFileName,
           pdfSyncVersion: (target.pdfSyncVersion ?? 0) + 1,
           history: [
             ...target.history,
@@ -9007,8 +9138,8 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
               stage: target.stage,
               actorName: currentUser.name,
               actorRole: currentUser.title,
-              timestamp: nowLabel,
-              note: `Admin QR mengunggah PDF Dokumen Lama (${file.name}) langsung ke data Master tanpa mengubah nomor, judul, unit, tanggal efektif, maupun versi.`,
+              timestamp: persistedAt,
+              note: `Admin QR ${target.hasUploadedPdf ? 'mengganti' : 'mengunggah'} PDF Dokumen (${persistedFileName}) secara permanen tanpa mengubah nomor, judul, unit, kategori, tanggal, status, versi, penandatangan, maupun alur persetujuan.`,
             },
           ],
         };
@@ -9016,10 +9147,10 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           doc: target,
           actor: currentUser,
           action: 'edit',
-          timestamp: nowLabel,
+          timestamp: persistedAt,
           previousStatus: target.hasUploadedPdf ? 'PDF Tersedia' : 'Belum Upload PDF',
           newStatus: 'PDF Tersedia',
-          details: `${currentUser.name} mengunggah PDF dokumen lama "${file.name}" ke dokumen Master ${target.docNumber || target.title} (${target.unit}) pada ${formatWibDateTime(nowLabel)}.`,
+          details: `${currentUser.name} ${target.hasUploadedPdf ? 'mengganti' : 'mengunggah'} PDF dokumen "${persistedFileName}" ke ${target.docNumber || target.title} (${target.unit}) pada ${formatWibDateTime(persistedAt)}.`,
         });
         setState((prev) => ({
           ...prev,
@@ -9031,12 +9162,12 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         }
         addToast({
           type: 'success',
-          title: 'PDF Dokumen Lama Tersimpan',
-          description: `${file.name} berhasil dihubungkan ke "${target.title}".`,
+          title: target.hasUploadedPdf ? 'PDF Dokumen Berhasil Diganti' : 'PDF Dokumen Berhasil Diunggah',
+          description: `${persistedFileName} tersimpan permanen dan terhubung ke "${target.title}".`,
         });
         return { ok: true };
       } catch (err) {
-        return { ok: false, error: err instanceof Error ? err.message : 'Gagal membaca file PDF.' };
+        return { ok: false, error: err instanceof Error ? err.message : 'Gagal membaca atau mengunggah file PDF.' };
       }
     },
     [currentUser, state.documents, addToast]
