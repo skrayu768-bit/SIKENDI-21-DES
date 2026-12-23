@@ -104,6 +104,7 @@ export const HierarchicalUnitSelector: React.FC<HierarchicalUnitSelectorProps> =
 }) => {
   const isAllUnitsRole = role === 'admin_qr' || role === 'direktur';
   const isCascadeRole = role === 'kadep' || role === 'kadiv';
+  const isKadivRole = role === 'kadiv';
   const [searchQuery, setSearchQuery] = useState('');
   const [kanitHintParent, setKanitHintParent] = useState<string | null>(null);
 
@@ -649,6 +650,7 @@ export const HierarchicalUnitSelector: React.FC<HierarchicalUnitSelectorProps> =
                         {group.subUnits.map((sub) => {
                           const isChecked = selectedLowerSet.has(sub.name.trim().toLowerCase());
                           const isPrimary =
+                            !isKadivRole &&
                             isChecked &&
                             primaryUnit.trim().toLowerCase() === sub.name.trim().toLowerCase();
                           const subId = `${idPrefix}-sub-${sub.id}`;
@@ -694,7 +696,7 @@ export const HierarchicalUnitSelector: React.FC<HierarchicalUnitSelectorProps> =
                                 </span>
                               </label>
 
-                              {isChecked && !isPrimary && (
+                              {!isKadivRole && isChecked && !isPrimary && (
                                 <button
                                   type="button"
                                   onClick={() => onSetPrimaryUnit(sub.name)}
@@ -763,6 +765,7 @@ export const HierarchicalUnitSelector: React.FC<HierarchicalUnitSelectorProps> =
                   <div className="space-y-1.5">
                     {bucket.units.map((unitName) => {
                       const isPrimary =
+                        !isKadivRole &&
                         primaryUnit.trim().toLowerCase() === unitName.trim().toLowerCase();
                       return (
                         <div
@@ -770,6 +773,8 @@ export const HierarchicalUnitSelector: React.FC<HierarchicalUnitSelectorProps> =
                           className={`flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 border transition-colors ${
                             isPrimary
                               ? 'border-emerald-200/90 bg-emerald-50/75'
+                              : isKadivRole
+                              ? 'border-sky-100 bg-sky-50/50'
                               : 'border-slate-100 bg-slate-50/70'
                           }`}
                         >
@@ -786,27 +791,34 @@ export const HierarchicalUnitSelector: React.FC<HierarchicalUnitSelectorProps> =
                                   (Unit Utama ★)
                                 </span>
                               )}
+                              {isKadivRole && (
+                                <span className="ml-1.5 inline-flex items-center rounded-full border border-sky-200 bg-sky-100/80 px-1.5 py-0.5 text-[10px] font-semibold text-[#004E82] align-middle">
+                                  Cakupan Divisi
+                                </span>
+                              )}
                             </span>
                           </div>
 
                           <div className="flex items-center gap-1 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => onSetPrimaryUnit(unitName)}
-                              title={
-                                isPrimary
-                                  ? `${unitName} adalah Unit Utama`
-                                  : `Jadikan ${unitName} sebagai Unit Utama`
-                              }
-                              aria-label={`Jadikan ${unitName} sebagai Unit Utama`}
-                              className={`rounded-md p-1 transition-colors ${
-                                isPrimary
-                                  ? 'text-amber-500 bg-amber-50 cursor-default'
-                                  : 'text-slate-400 hover:bg-white hover:text-[#0065A4]'
-                              }`}
-                            >
-                              <Pencil className="w-3.5 h-3.5" />
-                            </button>
+                            {!isKadivRole && (
+                              <button
+                                type="button"
+                                onClick={() => onSetPrimaryUnit(unitName)}
+                                title={
+                                  isPrimary
+                                    ? `${unitName} adalah Unit Utama`
+                                    : `Jadikan ${unitName} sebagai Unit Utama`
+                                }
+                                aria-label={`Jadikan ${unitName} sebagai Unit Utama`}
+                                className={`rounded-md p-1 transition-colors ${
+                                  isPrimary
+                                    ? 'text-amber-500 bg-amber-50 cursor-default'
+                                    : 'text-slate-400 hover:bg-white hover:text-[#0065A4]'
+                                }`}
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => onToggleSubUnit(bucket.parentUnit, unitName)}
@@ -825,7 +837,9 @@ export const HierarchicalUnitSelector: React.FC<HierarchicalUnitSelectorProps> =
               ))}
 
               <p className="text-[11px] text-slate-500 leading-relaxed px-1">
-                {isCascadeRole
+                {isKadivRole
+                  ? 'Seluruh unit di bawah unit induk yang dipilih otomatis menjadi Cakupan Divisi Kadiv dan selalu sinkron dengan isian Unit Induk.'
+                  : isCascadeRole
                   ? 'Mencentang unit induk otomatis memilih seluruh sub-unit di bawahnya; Anda tetap dapat melepas sub-unit tertentu secara individual.'
                   : 'Akun Kanit tercatat sesuai unit terpilih beserta unit induknya dari Master Data Unit.'}
               </p>

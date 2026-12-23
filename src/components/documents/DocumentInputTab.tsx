@@ -33,6 +33,7 @@ import {
   PEDOMAN_SUBCATEGORIES,
   PENDING_DOC_NUMBER_LABEL,
   buildTitleSyncedFileName,
+  calculateThreeYearExpiryDate,
   canApproveForUnit,
   canCreateRegulation,
   canManageDocNumber,
@@ -46,6 +47,7 @@ import {
   getInitialSubmissionStage,
   getNextDocumentNumber,
   getRoleDisplayLabel,
+  isAnnualCycleCategory,
 } from '../../utils/documentLogic';
 import { downloadOfficialTemplateDocx } from '../../utils/officialTemplateDocxGenerator';
 import {
@@ -128,9 +130,9 @@ export const DocumentInputTab: React.FC = () => {
         (u) =>
           (u.role === 'kadep' || u.role === 'kadiv') &&
           u.active &&
-          canApproveForUnit(u, effectiveUnit)
+          canApproveForUnit(u, effectiveUnit, masterUnits)
       ),
-    [users, effectiveUnit]
+    [users, effectiveUnit, masterUnits]
   );
 
   const [category, setCategory] = useState<DocumentCategory>('SPO');
@@ -147,7 +149,7 @@ export const DocumentInputTab: React.FC = () => {
   const [revisionNumber, setRevisionNumber] = useState('00');
   const [documentDate, setDocumentDate] = useState(today);
   const [effectiveDate, setEffectiveDate] = useState(today);
-  const [expiryDate, setExpiryDate] = useState('');
+  const [expiryDate, setExpiryDate] = useState(() => calculateThreeYearExpiryDate(today));
   const [additionalNotes, setAdditionalNotes] = useState('');
   const [tagsText, setTagsText] = useState('');
   const [picInputName, setPicInputName] = useState(currentUser?.name ?? '');
@@ -706,7 +708,11 @@ export const DocumentInputTab: React.FC = () => {
       revisionNumber: revisionNumber.trim() || '00',
       documentDate: documentDate || today,
       effectiveDate: effectiveDate || documentDate || today,
-      expiryDate: canEditExpiry ? expiryDate : '',
+      expiryDate: isAnnualCycleCategory(category)
+        ? ''
+        : effectiveDate
+        ? calculateThreeYearExpiryDate(effectiveDate)
+        : '',
       wordFileName: syncedWordName,
       wordFileBase64,
       pdfFileName: syncedPdfName,
@@ -875,7 +881,11 @@ export const DocumentInputTab: React.FC = () => {
       numberingRequestId: requiresPreNumbering ? activeSelectedRequest?.id : undefined,
       documentDate: documentDate || today,
       effectiveDate: effectiveDate || documentDate || today,
-      expiryDate: canEditExpiry ? expiryDate : '',
+      expiryDate: isAnnualCycleCategory(category)
+        ? ''
+        : effectiveDate
+        ? calculateThreeYearExpiryDate(effectiveDate)
+        : '',
       wordFileName: syncedWordName,
       wordFileBase64,
       pdfFileName: syncedPdfName,
@@ -1642,30 +1652,31 @@ export const DocumentInputTab: React.FC = () => {
                 id="spo-mig-effective"
                 type="date"
                 value={effectiveDate}
-                onChange={(e) => setEffectiveDate(e.target.value)}
+                onChange={(e) => {
+                  const nextEff = e.target.value;
+                  setEffectiveDate(nextEff);
+                  setExpiryDate(nextEff ? calculateThreeYearExpiryDate(nextEff) : '');
+                }}
                 className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2 font-mono text-sm text-slate-900 focus:border-[#0065A4] focus:outline-none"
               />
             </div>
 
             <div>
               <label htmlFor="spo-mig-expiry" className="block text-xs font-semibold text-slate-700">
-                Tanggal Kadaluarsa{' '}
-                {!canEditExpiry && <span className="text-slate-400 font-normal">(Khusus Admin QR)</span>}
+                Tanggal Kadaluarsa
               </label>
-              {canEditExpiry ? (
-                <input
-                  id="spo-mig-expiry"
-                  type="date"
-                  value={expiryDate}
-                  onChange={(e) => setExpiryDate(e.target.value)}
-                  className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2 font-mono text-sm text-slate-900 focus:border-[#0065A4] focus:outline-none"
-                />
-              ) : (
-                <div className="mt-1.5 flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-500">
-                  <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                  <span>Belum ditetapkan oleh Admin QR</span>
-                </div>
-              )}
+              <input
+                id="spo-mig-expiry"
+                type="date"
+                value={effectiveDate ? calculateThreeYearExpiryDate(effectiveDate) : ''}
+                readOnly
+                disabled
+                aria-readonly="true"
+                className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-100 px-3.5 py-2 font-mono text-sm text-slate-600 cursor-not-allowed focus:outline-none"
+              />
+              <p className="mt-1 text-[11px] text-slate-500">
+                Otomatis 3 tahun dari Tanggal Efektif
+              </p>
             </div>
 
             <div>
@@ -2116,30 +2127,41 @@ export const DocumentInputTab: React.FC = () => {
                 id="nonspo-effective"
                 type="date"
                 value={effectiveDate}
-                onChange={(e) => setEffectiveDate(e.target.value)}
+                onChange={(e) => {
+                  const nextEff = e.target.value;
+                  setEffectiveDate(nextEff);
+                  setExpiryDate(
+                    isAnnualCycleCategory(category) || !nextEff
+                      ? ''
+                      : calculateThreeYearExpiryDate(nextEff)
+                  );
+                }}
                 className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs text-slate-900 focus:border-[#0065A4] focus:outline-none"
               />
             </div>
 
             <div>
               <label htmlFor="nonspo-expiry" className="block text-xs font-semibold text-slate-700">
-                Tanggal Kadaluarsa{' '}
-                {!canEditExpiry && <span className="text-slate-400 font-normal">(Admin QR)</span>}
+                Tanggal Kadaluarsa
               </label>
-              {canEditExpiry ? (
-                <input
-                  id="nonspo-expiry"
-                  type="date"
-                  value={expiryDate}
-                  onChange={(e) => setExpiryDate(e.target.value)}
-                  className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-xs text-slate-900 focus:border-[#0065A4] focus:outline-none"
-                />
-              ) : (
-                <div className="mt-1.5 flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-500">
-                  <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                  <span className="truncate">Belum ditetapkan Admin QR</span>
-                </div>
-              )}
+              <input
+                id="nonspo-expiry"
+                type="date"
+                value={
+                  isAnnualCycleCategory(category) || !effectiveDate
+                    ? ''
+                    : calculateThreeYearExpiryDate(effectiveDate)
+                }
+                readOnly
+                disabled
+                aria-readonly="true"
+                className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-100 px-3 py-2 font-mono text-xs text-slate-600 cursor-not-allowed focus:outline-none"
+              />
+              <p className="mt-1 text-[11px] text-slate-500">
+                {isAnnualCycleCategory(category)
+                  ? 'Tidak berlaku (siklus tahunan)'
+                  : 'Otomatis 3 tahun dari Tanggal Efektif'}
+              </p>
             </div>
 
             <div>

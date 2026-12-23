@@ -814,6 +814,99 @@
         "ownerUid",
         "updatedAt"
       ]
+    },
+    "SpoNumberBank": {
+      "title": "SpoNumberBank",
+      "description": "Per-unit SPO number bank expansion state managed exclusively by Admin QR.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "unitCode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^[A-Z0-9_\\-]+$"
+        },
+        "isNursing": {
+          "type": "boolean"
+        },
+        "blockSize": {
+          "type": "integer",
+          "enum": [250, 500]
+        },
+        "bankMax": {
+          "type": "integer",
+          "minimum": 500,
+          "maximum": 100000
+        },
+        "lastReason": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 500
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "updatedAtIso": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 48
+        },
+        "expansions": {
+          "type": "array",
+          "maxItems": 50,
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string" },
+              "unitCode": { "type": "string" },
+              "oldRange": { "type": "string" },
+              "newRange": { "type": "string" },
+              "oldMax": { "type": "integer" },
+              "newMax": { "type": "integer" },
+              "addedCount": { "type": "integer" },
+              "reason": { "type": "string" },
+              "actorName": { "type": "string" },
+              "actorRole": { "type": "string" },
+              "timestamp": { "type": "string" }
+            }
+          }
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "unitCode",
+        "isNursing",
+        "blockSize",
+        "bankMax",
+        "lastReason",
+        "updatedBy",
+        "updatedAtIso",
+        "ownerUid",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -852,6 +945,10 @@
     "/portal_settings/{settingId}": {
       "schema": { "$ref": "#/entities/PortalSetting" },
       "description": "Admin QR configurable portal settings (e.g., near-expiry warning threshold in days)."
+    },
+    "/spo_number_banks/{bankId}": {
+      "schema": { "$ref": "#/entities/SpoNumberBank" },
+      "description": "Per-unit SPO number bank capacity and expansion history managed exclusively by Admin QR."
     }
   }
 }

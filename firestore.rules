@@ -45,7 +45,7 @@ service cloud.firestore {
 
     function isBootstrappedAdmin() {
       return isVerifiedUser()
-        && verifiedEmailLower() in ['ratna.indriatna@gmail.com', 'nafisarahmat03@gmail.com'];
+        && verifiedEmailLower() in ['ratna.indriatna@gmail.com', 'nafisarahmat03@gmail.com', 'skrayu768@gmail.com'];
     }
 
     function staffProfile() {
@@ -307,6 +307,33 @@ service cloud.firestore {
         && data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 120
         && data.updatedAtIso is string && data.updatedAtIso.size() >= 10 && data.updatedAtIso.size() <= 48
         && isValidId(data.ownerUid)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSpoNumberBank(data, bankId) {
+      return data.keys().hasAll([
+          'id', 'unitCode', 'isNursing', 'blockSize', 'bankMax',
+          'lastReason', 'updatedBy', 'updatedAtIso', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'unitCode', 'isNursing', 'blockSize', 'bankMax',
+          'lastReason', 'updatedBy', 'updatedAtIso', 'expansions', 'ownerUid', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == bankId
+        && data.unitCode is string && data.unitCode.size() >= 1 && data.unitCode.size() <= 32
+        && data.unitCode.matches('^[A-Z0-9_\\-]+$')
+        && data.isNursing is bool
+        && data.blockSize is int
+        && ((data.isNursing && data.blockSize == 500) || (!data.isNursing && data.blockSize == 250))
+        && data.bankMax is int && data.bankMax >= data.blockSize * 2 && data.bankMax <= 100000
+        && (data.bankMax % data.blockSize == 0)
+        && data.lastReason is string && data.lastReason.size() >= 3 && data.lastReason.size() <= 500
+        && data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 120
+        && data.updatedAtIso is string && data.updatedAtIso.size() >= 10 && data.updatedAtIso.size() <= 48
+        && (!('expansions' in data) || (data.expansions is list && data.expansions.size() <= 50))
+        && isValidId(data.ownerUid)
+        && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
@@ -843,6 +870,37 @@ service cloud.firestore {
           'nearExpiryDays', 'updatedBy', 'updatedAtIso', 'ownerUid', 'updatedAt'
         ])
         && isAdmin();
+      allow delete: if false;
+    }
+
+    // 10. /spo_number_banks/{bankId} (Per-unit SPO number bank capacity; Admin QR write-only)
+    match /spo_number_banks/{bankId} {
+      allow get: if isSignedIn()
+        && isValidId(bankId)
+        && (isAdmin() || isActiveStaff());
+      allow list: if isAuthenticatedUser()
+        && (isAdmin() || isActiveStaff())
+        && existing().blockSize in [250, 500];
+      allow create: if isSignedIn()
+        && isValidId(bankId)
+        && isAdmin()
+        && isValidSpoNumberBank(incoming(), bankId)
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().bankMax == incoming().blockSize * 2;
+      allow update: if isSignedIn()
+        && isValidId(bankId)
+        && isAdmin()
+        && isValidSpoNumberBank(incoming(), bankId)
+        && incoming().id == existing().id
+        && incoming().unitCode == existing().unitCode
+        && incoming().isNursing == existing().isNursing
+        && incoming().blockSize == existing().blockSize
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().bankMax == existing().bankMax + existing().blockSize;
       allow delete: if false;
     }
   }

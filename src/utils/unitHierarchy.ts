@@ -13,6 +13,7 @@ import type {
 } from '../types/qr.ts';
 
 export const UNASSIGNED_PARENT_UNIT_LABEL = 'Belum ada unit induk' as const;
+export const KADIV_MIN_PARENT_UNIT_ERROR = 'Pilih minimal satu unit induk untuk Kadiv.' as const;
 
 export interface UnitHierarchyGroup {
   parentUnit: string;
@@ -220,6 +221,100 @@ export function getActiveSubUnitsForParent(
 }
 
 /**
+ * Returns all active sub-units belonging to any of the provided parent units (deduped, preserving order).
+ */
+export function getActiveSubUnitsForParents(
+  parentUnits: string[],
+  masterUnits: UnitMasterEntry[] = DEFAULT_MASTER_UNITS
+): HospitalUnit[] {
+  if (!Array.isArray(parentUnits) || parentUnits.length === 0) return [];
+  const result: HospitalUnit[] = [];
+  const seen = new Set<string>();
+  for (const parent of parentUnits) {
+    const cleanParent = normalizeUnitText(parent);
+    if (!cleanParent || cleanParent.toLowerCase() === UNASSIGNED_PARENT_UNIT_LABEL.toLowerCase()) {
+      continue;
+    }
+    for (const sub of getActiveSubUnitsForParent(cleanParent, masterUnits)) {
+      const key = sub.trim().toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        result.push(sub);
+      }
+    }
+  }
+  return result;
+}
+
+/**
+ * Reads an account's parent units safely (legacy single `parent_unit` is automatically
+ * normalized into a 1-item array without losing data).
+ */
+export function getAccountParentUnits(
+  user: Pick<UserAccount, 'role' | 'unit' | 'parent_unit' | 'parentUnits' | 'managedUnits'> | null | undefined,
+  masterUnits: UnitMasterEntry[] = DEFAULT_MASTER_UNITS
+): string[] {
+  if (!user) return [];
+  const result: string[] = [];
+  const seen = new Set<string>();
+  const pushUnique = (val?: string | null) => {
+    const clean = (val ?? '').trim();
+    if (!clean || clean.toLowerCase() === UNASSIGNED_PARENT_UNIT_LABEL.toLowerCase()) return;
+    const key = clean.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      result.push(clean);
+    }
+  };
+
+  if (Array.isArray(user.parentUnits) && user.parentUnits.length > 0) {
+    user.parentUnits.forEach(pushUnique);
+  } else if (user.parent_unit?.trim()) {
+    pushUnique(user.parent_unit);
+  }
+
+  if (result.length === 0 && (user.role === 'kadiv' || user.role === 'kadep' || user.role === 'kanit')) {
+    const fallbackUnits =
+      Array.isArray(user.managedUnits) && user.managedUnits.length > 0
+        ? user.managedUnits
+        : user.unit?.trim()
+        ? [user.unit]
+        : [];
+    const resolved = resolveParentUnitsForSelection(fallbackUnits, user.unit, masterUnits);
+    resolved.parentUnits.forEach(pushUnique);
+  }
+
+  return result;
+}
+
+/**
+ * Formats a compact summary of parent units for table display, e.g.
+ * "Rawat Inap, ICU, IGD +5 lainnya".
+ */
+export function formatParentUnitsShortSummary(
+  parentUnits: string[],
+  maxVisible = 3
+): { label: string; full: string; count: number } {
+  const clean = Array.from(
+    new Set(
+      parentUnits
+        .map((p) => (p ?? '').trim())
+        .filter((p) => p && p.toLowerCase() !== UNASSIGNED_PARENT_UNIT_LABEL.toLowerCase())
+    )
+  );
+  if (clean.length === 0) {
+    return { label: '-', full: '-', count: 0 };
+  }
+  const full = clean.join(', ');
+  if (clean.length <= maxVisible) {
+    return { label: full, full, count: clean.length };
+  }
+  const head = clean.slice(0, maxVisible).join(', ');
+  const rest = clean.length - maxVisible;
+  return { label: `${head} +${rest} lainnya`, full, count: clean.length };
+}
+
+/**
  * Resolves the parent unit (Unit Induk) strictly from Master Data Unit without guessing.
  * Returns undefined if the unit has no parent division recorded in Master Data Unit.
  */
@@ -414,6 +509,7 @@ export function buildAccountUnitHierarchyPayload(params: {
   primaryUnit: HospitalUnit;
   selectedUnits: HospitalUnit[];
   explicitParentUnit?: string;
+  explicitParentUnits?: string[];
   masterUnits?: UnitMasterEntry[];
 }): ResolvedUnitHierarchyPayload {
   const masterUnits = params.masterUnits ?? DEFAULT_MASTER_UNITS;
@@ -425,6 +521,73 @@ export function buildAccountUnitHierarchyPayload(params: {
       parent_unit: resolveParentUnitForUnit(defaultUnit, masterUnits),
       parentUnits: [],
       managedUnits: [],
+    };
+  }
+
+  // Dedicated Kadiv multi-parent-unit normalization: preserves explicit parentUnits
+  // and expands managedUnits to cover every active sub-unit under each selected parent unit.
+  if (params.role === 'kadiv' && Array.isArray(params.explicitParentUnits)) {
+    const hierarchy = buildUnitHierarchy(masterUnits, { includeUnassignedGroup: false });
+    const orderMap = new Map<string, number>();
+    hierarchy.forEach((g, idx) => orderMap.set(g.parentUnit.toLowerCase(), idx));
+
+    const cleanParents: string[] = [];
+    const seenParents = new Set<string>();
+    for (const p of params.explicitParentUnits) {
+      const trimmed = (p ?? '').trim();
+      if (!trimmed || trimmed.toLowerCase() === UNASSIGNED_PARENT_UNIT_LABEL.toLowerCase()) continue;
+      const key = trimmed.toLowerCase();
+      if (!seenParents.has(key)) {
+        seenParents.add(key);
+        cleanParents.push(trimmed);
+      }
+    }
+    cleanParents.sort((a, b) => {
+      const idxA = orderMap.get(a.toLowerCase()) ?? Number.MAX_SAFE_INTEGER;
+      const idxB = orderMap.get(b.toLowerCase()) ?? Number.MAX_SAFE_INTEGER;
+      if (idxA !== idxB) return idxA - idxB;
+      return a.localeCompare(b);
+    });
+
+    const expandedSubUnits = getActiveSubUnitsForParents(cleanParents, masterUnits);
+    const dedupedManaged: HospitalUnit[] = [];
+    const seenUnits = new Set<string>();
+    const pushUnit = (u?: string) => {
+      const trimmed = (u ?? '').trim();
+      if (!trimmed) return;
+      const key = trimmed.toLowerCase();
+      if (!seenUnits.has(key)) {
+        seenUnits.add(key);
+        dedupedManaged.push(trimmed);
+      }
+    };
+    expandedSubUnits.forEach(pushUnit);
+    // Keep any explicitly assigned sub-units that belong to selected parent units
+    for (const u of params.selectedUnits) {
+      const pOfUnit = resolveParentUnitForUnit(u, masterUnits);
+      if (pOfUnit && seenParents.has(pOfUnit.toLowerCase())) {
+        pushUnit(u);
+      }
+    }
+
+    const primaryUnitClean = (params.primaryUnit ?? '').trim();
+    const normalizedUnit: HospitalUnit = dedupedManaged.some(
+      (u) => u.toLowerCase() === primaryUnitClean.toLowerCase()
+    )
+      ? primaryUnitClean
+      : dedupedManaged[0] ?? cleanParents[0] ?? primaryUnitClean;
+
+    const primaryParent = resolveParentUnitForUnit(normalizedUnit, masterUnits);
+    const parent_unit =
+      primaryParent && cleanParents.some((p) => p.toLowerCase() === primaryParent.toLowerCase())
+        ? cleanParents.find((p) => p.toLowerCase() === primaryParent.toLowerCase())
+        : cleanParents[0];
+
+    return {
+      unit: normalizedUnit,
+      parent_unit,
+      parentUnits: cleanParents,
+      managedUnits: dedupedManaged,
     };
   }
 
@@ -503,6 +666,14 @@ export function getEffectiveUserUnits(
   } else if (user.unit?.trim()) {
     // Ensure primary unit is always included in user's scope
     pushUnique(user.unit);
+  }
+  // Kadiv automatically covers every active sub-unit under all assigned parentUnits
+  // (legacy single parent_unit is automatically read as a 1-item parentUnits list).
+  if (user.role === 'kadiv') {
+    const kadivParents = getAccountParentUnits(user, masterUnits);
+    for (const subUnit of getActiveSubUnitsForParents(kadivParents, masterUnits)) {
+      pushUnique(subUnit);
+    }
   }
   // Existing Kadept/Kadiv accounts whose scope includes parent unit Medical automatically
   // include the 4 new Medical sub-units (IPD, OPD, Critical, MCU) alongside Medis.

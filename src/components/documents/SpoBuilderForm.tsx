@@ -30,17 +30,20 @@ import {
   REVISION_DOC_NUMBER_LOCKED_TOOLTIP,
   REVISION_DOC_NUMBER_PLACEHOLDER,
   REVISION_ROW_DELETE_LOCKED_TOOLTIP,
+  SPO_BANK_FULL_WARNING_MESSAGE,
   SPO_DEPARTMENT_UNIT_OPTIONS,
   SPO_DIVISION_UNIT_OPTIONS,
   SPO_NUMBER_PREFIX_CODES,
   SPO_REVISION_PRESETS,
   type SpoNumberPrefixCode,
   buildTitleSyncedFileName,
+  calculateThreeYearExpiryDate,
   canApproveForUnit,
   canDeleteRevisionRow,
   canEditRevisionContent,
   canEditRevisionDocNumber,
   canManageDocNumber,
+  getEligibleUnitApprovers,
   getInitialSubmissionStage,
   getNextSpoBankNumber,
   isOfficialRevisionDocNumber,
@@ -70,6 +73,7 @@ import { parseIndentedLine } from '../../utils/formalListHelper';
 import { FormalListEditor } from './FormalListEditor';
 import { HorizontalScrollContainer } from '../HorizontalScrollContainer';
 import { MissingFieldsJumpMenu, focusDocumentFormField } from './MissingFieldsJumpMenu';
+import { SpoNumberBankModal } from '../SpoNumberBankModal';
 
 type SpoStep = 'identitas' | 'persetujuan' | 'isi' | 'riwayat' | 'pratinjau';
 
@@ -129,7 +133,17 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
   onSecondarySaveEdit,
   onCancelEdit,
 }) => {
-  const { currentUser, users, documents, createDocument, jumpToDocuments, addToast } = useAppStore();
+  const {
+    currentUser,
+    users,
+    documents,
+    masterUnits,
+    spoBankMaxByUnit,
+    notifySpoBankThreshold,
+    createDocument,
+    jumpToDocuments,
+    addToast,
+  } = useAppStore();
 
   const isEditMode = mode === 'edit' && Boolean(initialDocument);
   const initSpo = initialDocument?.spoData;
@@ -147,14 +161,12 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
   const today = getWibDateKey(getServerSyncedNow());
   const [revisionLockTip, setRevisionLockTip] = useState<string | null>(null);
 
-  const unitApprover = useMemo(
-    () =>
-      users.find(
-        (u) =>
-          (u.role === 'kadep' || u.role === 'kadiv') && u.active && canApproveForUnit(u, unit)
-      ),
-    [users, unit]
+  const eligibleApprovers = useMemo(
+    () => getEligibleUnitApprovers(users, unit, masterUnits),
+    [users, unit, masterUnits]
   );
+
+  const unitApprover = eligibleApprovers[0];
 
   const [activeStep, setActiveStep] = useState<SpoStep>(isEditMode ? 'isi' : 'identitas');
   const [numberingMode, setNumberingMode] = useState<'auto' | 'manual'>(
@@ -168,7 +180,15 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
       : ''
   );
   const [autoEditedDocNumber, setAutoEditedDocNumber] = useState<string | null>(null);
-  const [expiryDate, setExpiryDate] = useState(initialDocument?.expiryDate ?? '');
+  const [bankModalOpen, setBankModalOpen] = useState(false);
+  const initialEffectiveVal = initSpo?.effectiveDate || initialDocument?.effectiveDate || today;
+  const [expiryDate, setExpiryDate] = useState(
+    isEditMode
+      ? (initialDocument?.expiryDate ?? '')
+      : initialEffectiveVal
+      ? calculateThreeYearExpiryDate(initialEffectiveVal)
+      : ''
+  );
   const [tagsText, setTagsText] = useState(initialDocument?.tags?.join(', ') ?? '');
   const [editComment, setEditComment] = useState('');
   const [busyAction, setBusyAction] = useState<
@@ -189,9 +209,7 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
   const [issueDate, setIssueDate] = useState(
     initSpo?.issueDate || initialDocument?.documentDate || today
   );
-  const [effectiveDate, setEffectiveDate] = useState(
-    initSpo?.effectiveDate || initialDocument?.effectiveDate || today
-  );
+  const [effectiveDate, setEffectiveDate] = useState(initialEffectiveVal);
   const [revisionNumber, setRevisionNumber] = useState(initSpo?.revisionNumber ?? '');
   const parsedInitSpoNumber = initialDocument?.docNumber
     ? parseSpoDocNumberParts(initialDocument.docNumber)
@@ -256,14 +274,24 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
         spoKode,
         spoUnitCode,
         previewRevisionNumber,
-        isEditMode ? initialDocument?.id : undefined
+        isEditMode ? initialDocument?.id : undefined,
+        masterUnits,
+        spoBankMaxByUnit
       ),
-    [documents, spoKode, spoUnitCode, previewRevisionNumber, isEditMode, initialDocument?.id]
+    [documents, spoKode, spoUnitCode, previewRevisionNumber, isEditMode, initialDocument?.id, masterUnits, spoBankMaxByUnit]
   );
 
-  const autoBankFullError = autoPreview.isBankFull
-    ? `Bank nomor untuk unit ${spoUnitCode} (${spoKode}) telah penuh (batas ${autoPreview.bankMax}).`
-    : '';
+  useEffect(() => {
+    if (isEditMode) return;
+    if (autoPreview.isBankFull) {
+      notifySpoBankThreshold(spoUnitCode, 'full', autoPreview);
+    } else if (autoPreview.isLow) {
+      notifySpoBankThreshold(spoUnitCode, 'low', autoPreview);
+    }
+  }, [isEditMode, autoPreview.isBankFull, autoPreview.isLow, autoPreview.bankMax, spoUnitCode, notifySpoBankThreshold]);
+
+  const autoBankFullError = autoPreview.isBankFull ? SPO_BANK_FULL_WARNING_MESSAGE : '';
+  const isBankBlocked = !isEditMode && autoPreview.isBankFull;
 
   const manualResolution = useMemo(
     () =>
@@ -275,6 +303,8 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
         revisionCode: previewRevisionNumber,
         excludeDocId: isEditMode ? initialDocument?.id : undefined,
         existingDocNumber: isEditMode ? initialDocument?.docNumber : undefined,
+        masterUnits,
+        customBankMaxByUnit: spoBankMaxByUnit,
       }),
     [
       manualDocNumber,
@@ -285,8 +315,23 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
       isEditMode,
       initialDocument?.id,
       initialDocument?.docNumber,
+      masterUnits,
+      spoBankMaxByUnit,
     ]
   );
+
+  const handleNavigateStep = (targetStep: SpoStep) => {
+    if (targetStep !== 'identitas' && isBankBlocked) {
+      setFormError(SPO_BANK_FULL_WARNING_MESSAGE);
+      addToast({
+        type: 'warning',
+        title: 'Bank Nomor Unit Penuh',
+        description: SPO_BANK_FULL_WARNING_MESSAGE,
+      });
+      return;
+    }
+    setActiveStep(targetStep);
+  };
 
   const manualNumberError =
     isAdminQr && numberingMode === 'manual' && manualDocNumber.trim() && !manualResolution.ok
@@ -819,9 +864,12 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
             ? tags
             : ['spo', unit.toLowerCase(), spoCategory.toLowerCase(), level.toLowerCase()],
         manualDocNumber: adminOfficialDocNumber,
+        spoNumberingMode: isAdminQr ? numberingMode : undefined,
+        spoKode,
+        spoUnitCode,
         documentDate: issueDate,
         effectiveDate,
-        expiryDate: isAdminQr ? expiryDate : '',
+        expiryDate: effectiveDate ? calculateThreeYearExpiryDate(effectiveDate) : '',
         wordFileName: syncedWordName,
         wordFileBase64: docxDataUrl,
         pdfFileName: syncedPdfName,
@@ -995,7 +1043,7 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
             <button
               key={step.id}
               type="button"
-              onClick={() => setActiveStep(step.id)}
+              onClick={() => handleNavigateStep(step.id)}
               className={`inline-flex items-center gap-2 rounded-full px-3.5 py-2 text-xs font-semibold transition-all whitespace-nowrap shrink-0 ${
                 isActive
                   ? 'bg-gradient-to-r from-[#0065A4] to-[#0284C7] text-white shadow-sm'
@@ -1091,10 +1139,10 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 items-start">
             <div data-field-key="spoDocNumber">
               <span className="block text-xs font-semibold text-slate-700 mb-1.5">
-                Nomor SPO {isAdminQr ? '(Wewenang Admin QR)' : '(Ditetapkan Admin QR)'}
+                Nomor SPO {isAdminQr ? '' : '(Ditetapkan Admin QR)'}
               </span>
               {isAdminQr ? (
                 <>
@@ -1167,23 +1215,19 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
                     <>
                       <input
                         type="text"
-                        aria-label="Nomor SPO (Wewenang Admin QR)"
+                        aria-label="Nomor SPO"
                         value={autoInputValue}
+                        disabled={autoPreview.isBankFull}
                         onChange={(e) => {
                           setAutoEditedDocNumber(e.target.value);
                           clearFieldError('spoDocNumber');
                         }}
                         className={`w-full rounded-xl border px-3.5 py-2 font-mono text-sm font-bold focus:outline-none ${
                           autoBankFullError
-                            ? 'border-rose-400 bg-rose-50/40 text-rose-700'
+                            ? 'border-rose-400 bg-rose-50/40 text-rose-700 cursor-not-allowed'
                             : 'border-[#0065A4]/20 bg-[#F0F6FC] text-[#0065A4] focus:border-[#0065A4]'
                         }`}
                       />
-                      {autoBankFullError && (
-                        <p className="mt-1 text-[11px] font-medium text-rose-600">
-                          {autoBankFullError}
-                        </p>
-                      )}
                     </>
                   ) : (
                     <div data-field-key="manualDocNumber">
@@ -1212,12 +1256,158 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
                       )}
                     </div>
                   )}
+
+                  {(() => {
+                    const usagePct = Math.min(
+                      100,
+                      Math.max(
+                        0,
+                        autoPreview.bankMax > 0
+                          ? Math.round((autoPreview.usedCount / autoPreview.bankMax) * 100)
+                          : 0
+                      )
+                    );
+                    const barColor = autoPreview.isBankFull
+                      ? 'bg-rose-600'
+                      : autoPreview.isLow
+                      ? 'bg-amber-500'
+                      : 'bg-[#007C89]';
+                    return autoPreview.isBankFull ? (
+                      <div className="mt-1.5 rounded-xl border border-rose-300 bg-rose-50/90 p-2.5 text-[11px] text-rose-800 space-y-1.5">
+                        <p className="font-semibold text-rose-900">{autoPreview.statusText}</p>
+                        <p>{SPO_BANK_FULL_WARNING_MESSAGE}</p>
+                        <div className="flex items-center gap-2 pt-0.5">
+                          <div
+                            role="progressbar"
+                            aria-valuenow={autoPreview.usedCount}
+                            aria-valuemin={0}
+                            aria-valuemax={autoPreview.bankMax}
+                            aria-label="Progres pemakaian bank nomor SPO"
+                            className="h-1.5 flex-1 overflow-hidden rounded-full bg-rose-200/80"
+                          >
+                            <div
+                              className={`h-full rounded-full transition-all ${barColor}`}
+                              style={{ width: `${usagePct}%` }}
+                            />
+                          </div>
+                          {isAdminQr && (
+                            <button
+                              type="button"
+                              onClick={() => setBankModalOpen(true)}
+                              className="inline-flex items-center gap-1 rounded-full bg-rose-700 px-2.5 py-0.5 text-[10.5px] font-semibold text-white hover:bg-rose-800 whitespace-nowrap shrink-0"
+                            >
+                              <Plus className="w-3 h-3" />
+                              <span>Tambah Bank Nomor</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="mt-1.5 space-y-1.5">
+                        <p
+                          className={`text-[11px] leading-snug ${
+                            autoPreview.isLow ? 'font-semibold text-amber-700' : 'text-slate-500'
+                          }`}
+                        >
+                          {autoPreview.isLow
+                            ? `⚠ ${autoPreview.statusText} (sisa ≤ 10%)`
+                            : autoPreview.statusText}
+                        </p>
+                        <div className="flex items-center gap-2">
+                          <div
+                            role="progressbar"
+                            aria-valuenow={autoPreview.usedCount}
+                            aria-valuemin={0}
+                            aria-valuemax={autoPreview.bankMax}
+                            aria-label="Progres pemakaian bank nomor SPO"
+                            className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-200/80"
+                          >
+                            <div
+                              className={`h-full rounded-full transition-all ${barColor}`}
+                              style={{ width: `${usagePct}%` }}
+                            />
+                          </div>
+                          {isAdminQr && (
+                            <button
+                              type="button"
+                              onClick={() => setBankModalOpen(true)}
+                              className="inline-flex items-center gap-0.5 rounded-full border border-[#0065A4]/30 bg-white px-2.5 py-0.5 text-[10.5px] font-semibold text-[#0065A4] hover:bg-[#0065A4]/5 transition-colors whitespace-nowrap shrink-0"
+                            >
+                              <Plus className="w-3 h-3" />
+                              <span>Tambah Bank Nomor</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </>
               ) : (
-                <div className="rounded-xl border border-amber-200 bg-amber-50/75 px-3.5 py-2.5 flex items-center gap-2 text-xs text-amber-900">
-                  <Lock className="w-3.5 h-3.5 text-amber-700 shrink-0" />
-                  <span className="font-mono font-semibold">Menunggu Penomoran QR</span>
-                </div>
+                <>
+                  <div className="rounded-xl border border-amber-200 bg-amber-50/75 px-3.5 py-2.5 flex items-center gap-2 text-xs text-amber-900">
+                    <Lock className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                    <span className="font-mono font-semibold">Menunggu Penomoran QR</span>
+                  </div>
+                  {(() => {
+                    const usagePct = Math.min(
+                      100,
+                      Math.max(
+                        0,
+                        autoPreview.bankMax > 0
+                          ? Math.round((autoPreview.usedCount / autoPreview.bankMax) * 100)
+                          : 0
+                      )
+                    );
+                    const barColor = autoPreview.isBankFull
+                      ? 'bg-rose-600'
+                      : autoPreview.isLow
+                      ? 'bg-amber-500'
+                      : 'bg-[#007C89]';
+                    return autoPreview.isBankFull ? (
+                      <div className="mt-1.5 rounded-lg border border-rose-300 bg-rose-50/90 px-2.5 py-1.5 text-[11px] font-medium text-rose-800 space-y-1.5">
+                        <p>{SPO_BANK_FULL_WARNING_MESSAGE}</p>
+                        <div
+                          role="progressbar"
+                          aria-valuenow={autoPreview.usedCount}
+                          aria-valuemin={0}
+                          aria-valuemax={autoPreview.bankMax}
+                          aria-label="Progres pemakaian bank nomor SPO"
+                          className="h-1.5 w-full overflow-hidden rounded-full bg-rose-200/80"
+                        >
+                          <div
+                            className={`h-full rounded-full transition-all ${barColor}`}
+                            style={{ width: `${usagePct}%` }}
+                          />
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="mt-1.5 space-y-1.5">
+                        <p
+                          className={`text-[11px] leading-snug ${
+                            autoPreview.isLow ? 'font-semibold text-amber-700' : 'text-slate-500'
+                          }`}
+                        >
+                          {autoPreview.isLow
+                            ? `⚠ ${autoPreview.statusText} (sisa ≤ 10%)`
+                            : autoPreview.statusText}
+                        </p>
+                        <div
+                          role="progressbar"
+                          aria-valuenow={autoPreview.usedCount}
+                          aria-valuemin={0}
+                          aria-valuemax={autoPreview.bankMax}
+                          aria-label="Progres pemakaian bank nomor SPO"
+                          className="h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80"
+                        >
+                          <div
+                            className={`h-full rounded-full transition-all ${barColor}`}
+                            style={{ width: `${usagePct}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </>
               )}
             </div>
 
@@ -1314,7 +1504,9 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
                 type="date"
                 value={effectiveDate}
                 onChange={(e) => {
-                  setEffectiveDate(e.target.value);
+                  const nextEff = e.target.value;
+                  setEffectiveDate(nextEff);
+                  setExpiryDate(nextEff ? calculateThreeYearExpiryDate(nextEff) : '');
                   clearFieldError('effectiveDate');
                 }}
                 className={fieldInputClass(
@@ -1328,23 +1520,22 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
             </div>
             <div>
               <label htmlFor="spo-expiry" className="block text-xs font-semibold text-slate-700">
-                Tanggal Kadaluarsa{' '}
-                {!isAdminQr && <span className="text-slate-400 font-normal">(Khusus Admin QR)</span>}
+                Tanggal Kadaluarsa
               </label>
-              {isAdminQr ? (
+              <div className="relative mt-1.5">
                 <input
                   id="spo-expiry"
                   type="date"
                   value={expiryDate}
-                  onChange={(e) => setExpiryDate(e.target.value)}
-                  className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-sm focus:border-[#0065A4] focus:outline-none"
+                  readOnly
+                  disabled
+                  aria-readonly="true"
+                  className="w-full rounded-xl border border-slate-200 bg-slate-100 px-3 py-2 font-mono text-sm text-slate-600 cursor-not-allowed focus:outline-none"
                 />
-              ) : (
-                <div className="mt-1.5 rounded-xl border border-slate-200 bg-slate-100 px-3 py-2 text-xs text-slate-500 flex items-center gap-2">
-                  <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                  <span>Belum ditetapkan oleh Admin QR</span>
-                </div>
-              )}
+              </div>
+              <p className="mt-1 text-[11px] text-slate-500">
+                Otomatis 3 tahun dari Tanggal Efektif
+              </p>
             </div>
           </div>
 
@@ -1436,8 +1627,13 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
           <div className="flex justify-end pt-2">
             <button
               type="button"
-              onClick={() => setActiveStep('persetujuan')}
-              className="rounded-full bg-[#0065A4] px-5 py-2 text-xs font-semibold text-white hover:bg-[#004E82]"
+              disabled={isBankBlocked}
+              onClick={() => handleNavigateStep('persetujuan')}
+              className={`rounded-full px-5 py-2 text-xs font-semibold text-white transition ${
+                isBankBlocked
+                  ? 'bg-slate-300 cursor-not-allowed'
+                  : 'bg-[#0065A4] hover:bg-[#004E82]'
+              }`}
             >
               Lanjut ke B. Persetujuan Manual →
             </button>
@@ -1511,6 +1707,41 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
                   Belum Diproses
                 </span>
               </div>
+              {eligibleApprovers.length > 0 && (
+                <div>
+                  <label
+                    htmlFor="spo-approver-select"
+                    className="block text-[11px] font-semibold text-slate-600"
+                  >
+                    Pilih Pejabat (Sesuai Cakupan Unit {unit})
+                  </label>
+                  <select
+                    id="spo-approver-select"
+                    value={
+                      eligibleApprovers.find(
+                        (u) => u.name.trim().toLowerCase() === approverName.trim().toLowerCase()
+                      )?.id ?? ''
+                    }
+                    onChange={(e) => {
+                      const picked = eligibleApprovers.find((u) => u.id === e.target.value);
+                      if (picked) {
+                        setApproverName(picked.name);
+                        setApproverTitle(picked.title);
+                        clearFieldError('approvedName');
+                        clearFieldError('approvedTitle');
+                      }
+                    }}
+                    className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-[#0065A4] focus:outline-none"
+                  >
+                    <option value="">-- Pilih Kadept / Kadiv --</option>
+                    {eligibleApprovers.map((u) => (
+                      <option key={u.id} value={u.id}>
+                        {u.name} — {u.title}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
               <div data-field-key="approvedName">
                 <label className="block text-[11px] font-semibold text-slate-600">
                   Nama Lengkap <span className="text-rose-600">*</span>
@@ -2428,6 +2659,19 @@ export const SpoBuilderForm: React.FC<SpoBuilderFormProps> = ({
             )}
           </div>
         </div>
+      )}
+
+      {isAdminQr && (
+        <SpoNumberBankModal
+          open={bankModalOpen}
+          unitCode={spoUnitCode}
+          usedCount={autoPreview.usedCount}
+          onClose={() => setBankModalOpen(false)}
+          onExpanded={() => {
+            setAutoEditedDocNumber(null);
+            setFormError('');
+          }}
+        />
       )}
     </div>
   );

@@ -27,7 +27,18 @@ import {
   parseSpreadsheetFileToDocuments,
 } from '../utils/excelMasterWorkbook';
 import { formatWibDateTime } from '../utils/wibTime';
+import {
+  AlertTriangle,
+  Layers,
+  Plus,
+} from 'lucide-react';
+import {
+  SPO_ALL_UNIT_CODE_OPTIONS,
+  SPO_BANK_FULL_WARNING_MESSAGE,
+  getNextSpoBankNumber,
+} from '../utils/documentLogic';
 import { MasterDataLegacyPdfManager } from './MasterDataLegacyPdfManager';
+import { SpoNumberBankModal } from './SpoNumberBankModal';
 
 interface AdminDatabaseSettingsModalProps {
   open: boolean;
@@ -93,6 +104,9 @@ export const AdminDatabaseSettingsModal: React.FC<AdminDatabaseSettingsModalProp
   const {
     currentUser,
     documents,
+    masterUnits,
+    spoNumberBanks,
+    spoBankMaxByUnit,
     users,
     umands,
     auditLogs,
@@ -116,6 +130,8 @@ export const AdminDatabaseSettingsModal: React.FC<AdminDatabaseSettingsModalProp
     type: 'success' | 'error';
     message: string;
   } | null>(null);
+  const [selectedBankUnitCode, setSelectedBankUnitCode] = useState('MED');
+  const [bankModalOpen, setBankModalOpen] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -147,6 +163,19 @@ export const AdminDatabaseSettingsModal: React.FC<AdminDatabaseSettingsModalProp
   const isConfigured = Boolean(urlInput.trim().startsWith('https://script.google.com/'));
   const recentLogs = syncLogs.slice(0, 20);
   const mhknLoadedCount = documents.filter((d) => d.id.startsWith('mhkn-reg-')).length;
+  const selectedBankStatus = getNextSpoBankNumber(
+    documents,
+    'MHKN',
+    selectedBankUnitCode,
+    '00',
+    undefined,
+    masterUnits,
+    spoBankMaxByUnit
+  );
+  const bankExpansionHistory = Object.values(spoNumberBanks)
+    .flatMap((cfg) => cfg.expansions ?? [])
+    .sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''))
+    .slice(0, 12);
 
   const triggerTextDownload = (filename: string, content: string, mimeType: string) => {
     const blob = new Blob([content], { type: mimeType });
@@ -429,6 +458,105 @@ export const AdminDatabaseSettingsModal: React.FC<AdminDatabaseSettingsModalProp
           {/* SECTION 1B: Upload PDF Dokumen Lama Master Data & Pengaturan Notifikasi Expired */}
           <MasterDataLegacyPdfManager compact />
 
+          {/* SECTION 1C: Manajemen Bank Nomor SPO per Unit (Khusus Admin QR) */}
+          <section className="rounded-xl bg-white border border-slate-200/90 p-4 space-y-3 shadow-2xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs sm:text-[13px] font-bold text-[#0B2239]">
+                <Layers className="w-4 h-4 text-[#0065A4] shrink-0" />
+                <span>Manajemen Bank Nomor SPO per Unit</span>
+              </div>
+              <span className="text-[11px] font-semibold text-slate-500">
+                Umum: +250 · Nursing: +500
+              </span>
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+              <select
+                aria-label="Pilih Unit Bank Nomor SPO"
+                value={selectedBankUnitCode}
+                onChange={(e) => setSelectedBankUnitCode(e.target.value)}
+                className="flex-1 min-w-0 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 focus:border-[#0065A4] focus:outline-none"
+              >
+                {SPO_ALL_UNIT_CODE_OPTIONS.map((opt) => (
+                  <option key={opt.code} value={opt.code}>
+                    {opt.code} — {opt.description}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => setBankModalOpen(true)}
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#0065A4] hover:bg-[#004E82] px-3.5 py-2 text-xs font-bold text-white whitespace-nowrap transition-colors"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Tambah Bank Nomor</span>
+              </button>
+            </div>
+
+            <div
+              className={`rounded-lg border px-3 py-2.5 text-xs ${
+                selectedBankStatus.isBankFull
+                  ? 'border-rose-300 bg-rose-50 text-rose-900'
+                  : selectedBankStatus.isLow
+                  ? 'border-amber-300 bg-amber-50 text-amber-900'
+                  : 'border-slate-200 bg-slate-50 text-slate-700'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold flex items-center gap-1.5">
+                  {(selectedBankStatus.isBankFull || selectedBankStatus.isLow) && (
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  {selectedBankStatus.statusText}
+                </span>
+                <span className="font-mono text-[11px]">
+                  Rentang aktif: {selectedBankStatus.currentRange}
+                </span>
+              </div>
+              {selectedBankStatus.isBankFull && (
+                <p className="mt-1 text-[11px] font-medium text-rose-800">
+                  {SPO_BANK_FULL_WARNING_MESSAGE} Klik <strong>Tambah Bank Nomor</strong> untuk membuka blok{' '}
+                  <span className="font-mono">{selectedBankStatus.nextExpansionRange}</span>.
+                </p>
+              )}
+              {!selectedBankStatus.isBankFull && selectedBankStatus.isLow && (
+                <p className="mt-1 text-[11px] font-medium text-amber-800">
+                  Peringatan: sisa nomor tinggal 10% atau kurang. Disarankan menambah blok{' '}
+                  <span className="font-mono">{selectedBankStatus.nextExpansionRange}</span>.
+                </p>
+              )}
+            </div>
+
+            {bankExpansionHistory.length > 0 && (
+              <div className="space-y-1.5 pt-1">
+                <p className="text-[11px] font-bold text-slate-600">
+                  Riwayat Penambahan Bank Nomor Terakhir
+                </p>
+                <div className="max-h-36 overflow-y-auto space-y-1.5 pr-1">
+                  {bankExpansionHistory.map((item) => (
+                    <div
+                      key={item.id}
+                      className="rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-1.5 text-[11px] text-slate-700"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-1">
+                        <span className="font-semibold text-slate-900">
+                          {item.unitCode}: <span className="font-mono">{item.oldRange}</span> →{' '}
+                          <span className="font-mono text-[#0065A4]">{item.newRange}</span> (+{item.addedCount})
+                        </span>
+                        <span className="font-mono text-[10px] text-slate-500">
+                          {formatWibDateTime(item.timestamp)}
+                        </span>
+                      </div>
+                      <p className="text-slate-600 mt-0.5">
+                        Alasan: {item.reason} · Oleh: {item.actorName}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </section>
+
           {/* SECTION 2: Validasi URL Web App Google Apps Script (/exec) & Sinkronisasi */}
           <section className="rounded-xl bg-white border border-slate-200/90 p-4 space-y-3 shadow-2xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -690,6 +818,13 @@ export const AdminDatabaseSettingsModal: React.FC<AdminDatabaseSettingsModalProp
           </button>
         </div>
       </div>
+
+      <SpoNumberBankModal
+        open={bankModalOpen}
+        unitCode={selectedBankUnitCode}
+        usedCount={selectedBankStatus.usedCount}
+        onClose={() => setBankModalOpen(false)}
+      />
     </div>
   );
 };

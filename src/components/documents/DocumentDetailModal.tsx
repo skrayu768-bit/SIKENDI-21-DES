@@ -247,7 +247,6 @@ export const DocumentDetailModal: React.FC<DocumentDetailModalProps> = ({
     updateDocument(doc.id, {
       title: editTitle.trim(),
       description: editDesc.trim(),
-      expiryDate: isAdminQr ? editExpiry.trim() : doc.expiryDate,
     });
     setEditing(false);
   };
@@ -1038,27 +1037,20 @@ export const DocumentDetailModal: React.FC<DocumentDetailModalProps> = ({
                   </div>
                   <div className="max-w-xs">
                     <label htmlFor="edit-doc-exp" className="block text-xs font-semibold text-slate-700">
-                      Tanggal Kadaluarsa / Masa Berlaku{' '}
-                      <span className="text-[11px] font-normal text-[#0065A4]">(Khusus Admin QR)</span>
+                      Tanggal Kadaluarsa / Masa Berlaku
                     </label>
-                    {isAdminQr ? (
-                      <input
-                        id="edit-doc-exp"
-                        type="date"
-                        value={editExpiry}
-                        onChange={(e) => setEditExpiry(e.target.value)}
-                        className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 focus:border-[#0065A4] focus:outline-none"
-                      />
-                    ) : (
-                      <div className="mt-1 rounded-xl border border-slate-200 bg-slate-100/80 px-3 py-2 text-xs text-slate-600">
-                        <span className="font-mono font-semibold">
-                          {formatWibDateOnly(doc.expiryDate, 'Belum ditetapkan oleh Admin QR')}
-                        </span>
-                        <span className="block text-[10px] text-slate-500 mt-0.5">
-                          Hanya Admin QR yang berwenang mengisi atau mengubah tanggal kadaluarsa.
-                        </span>
-                      </div>
-                    )}
+                    <input
+                      id="edit-doc-exp"
+                      type="date"
+                      value={editExpiry}
+                      readOnly
+                      disabled
+                      aria-readonly="true"
+                      className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-100 px-3 py-1.5 font-mono text-xs text-slate-600 cursor-not-allowed focus:outline-none"
+                    />
+                    <span className="block text-[10px] text-slate-500 mt-0.5">
+                      Otomatis 3 tahun dari Tanggal Efektif
+                    </span>
                   </div>
                   <div className="flex justify-end gap-2 pt-1">
                     <button

@@ -45,7 +45,7 @@ test('Dirty Dozen #1-#5: blocks unauthenticated access, unverified email spoofin
   assert.equal(rules.includes('allow list: if isSignedIn()'), false, 'No blanket isSignedIn() list queries');
   assert.ok(rules.includes('request.auth.token.email_verified == true'), 'Email verification must be strictly enforced');
   assert.ok(
-    rules.includes("verifiedEmailLower() in ['ratna.indriatna@gmail.com', 'nafisarahmat03@gmail.com']"),
+    rules.includes("verifiedEmailLower() in ['ratna.indriatna@gmail.com', 'nafisarahmat03@gmail.com', 'skrayu768@gmail.com']"),
     'Bootstrapped admin check must require verified email for authorized admin accounts'
   );
   assert.ok(

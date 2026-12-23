@@ -45,7 +45,9 @@ import {
   resolveUnitCode,
 } from '../data/masterData.ts';
 import {
+  getAccountParentUnits,
   getActiveSubUnitsForParent,
+  getActiveSubUnitsForParents,
   isMedicalParentScopedManager,
 } from './unitHierarchy.ts';
 import { MHKN_PENOMORAN_RECORDS } from '../data/mhknMasterPenomoranData.ts';
@@ -831,11 +833,43 @@ export function isSpoNursingUnitCode(
   return matched ? getCategoryForUnit(matched.name, masterUnits) === 'Nursing' : false;
 }
 
-export function getSpoBankMaxNumber(
+export function getSpoBankBlockSize(
   unitCode: string,
   masterUnits: UnitMasterEntry[] = DEFAULT_MASTER_UNITS
-): number {
+): 250 | 500 {
   return isSpoNursingUnitCode(unitCode, masterUnits) ? 500 : 250;
+}
+
+export function getSpoUnitDisplayLabel(
+  unitCode: string,
+  masterUnits: UnitMasterEntry[] = DEFAULT_MASTER_UNITS
+): string {
+  const upper = unitCode.trim().toUpperCase();
+  const opt = SPO_ALL_UNIT_CODE_OPTIONS.find((o) => o.code.toUpperCase() === upper);
+  if (opt?.description) {
+    return opt.description;
+  }
+  const matched = masterUnits.find((u) => u.code.trim().toUpperCase() === upper);
+  if (matched?.name) return matched.name;
+  return upper || 'Unit';
+}
+
+export function formatSpoSeqNumber(sequenceNumber: number): string {
+  return String(sequenceNumber).padStart(3, '0');
+}
+
+export function getSpoBankMaxNumber(
+  unitCode: string,
+  masterUnits: UnitMasterEntry[] = DEFAULT_MASTER_UNITS,
+  customBankMaxByUnit?: Record<string, number>
+): number {
+  const upper = unitCode.trim().toUpperCase();
+  const baseMax = getSpoBankBlockSize(upper, masterUnits);
+  const override = customBankMaxByUnit?.[upper];
+  if (typeof override === 'number' && Number.isFinite(override) && override > baseMax) {
+    return Math.floor(override);
+  }
+  return baseMax;
 }
 
 export function formatSpoBankNumber(
@@ -845,7 +879,7 @@ export function formatSpoBankNumber(
   revisionCode: string
 ): string {
   const cleanUnit = unitCode.trim() || 'MED';
-  const paddedSeq = String(sequenceNumber).padStart(3, '0');
+  const paddedSeq = formatSpoSeqNumber(sequenceNumber);
   const cleanRev = revisionCode.trim() || '00';
   return `SPO/${kode}/${cleanUnit}/${paddedSeq}-${cleanRev}`;
 }
@@ -937,47 +971,105 @@ export function getUsedSpoBankNumbers(
   return used;
 }
 
+export const SPO_BANK_FULL_WARNING_MESSAGE =
+  'Bank nomor unit ini sudah penuh. Admin QR perlu menambah bank nomor.';
+
+export interface SpoBankStatusSummary {
+  docNumber: string;
+  sequenceNumber: number | null;
+  unitCode: string;
+  unitLabel: string;
+  isNursing: boolean;
+  blockSize: 250 | 500;
+  bankMax: number;
+  usedNumbers: Set<number>;
+  usedCount: number;
+  remainingCount: number;
+  isLow: boolean;
+  isBankFull: boolean;
+  nextExpansionStart: number;
+  nextExpansionEnd: number;
+  nextExpansionRange: string;
+  currentRange: string;
+  statusText: string;
+}
+
 export function getNextSpoBankNumber(
   documents: Pick<HospitalDocument, 'id' | 'category' | 'unit' | 'docNumber' | 'sequenceNumber'>[],
   kode: SpoNumberPrefixCode,
   unitCode: string,
   revisionCode: string,
   excludeDocId?: string,
-  masterUnits: UnitMasterEntry[] = DEFAULT_MASTER_UNITS
-): {
-  docNumber: string;
-  sequenceNumber: number | null;
-  bankMax: number;
-  usedNumbers: Set<number>;
-  isBankFull: boolean;
-} {
-  const bankMax = getSpoBankMaxNumber(unitCode, masterUnits);
-  const usedNumbers = getUsedSpoBankNumbers(documents, kode, unitCode, excludeDocId, masterUnits);
+  masterUnits: UnitMasterEntry[] = DEFAULT_MASTER_UNITS,
+  customBankMaxByUnit?: Record<string, number>
+): SpoBankStatusSummary {
+  const cleanUnitCode = unitCode.trim().toUpperCase() || 'MED';
+  const isNursing = isSpoNursingUnitCode(cleanUnitCode, masterUnits);
+  const blockSize = isNursing ? 500 : 250;
+  const bankMax = getSpoBankMaxNumber(cleanUnitCode, masterUnits, customBankMaxByUnit);
+  const unitLabel = getSpoUnitDisplayLabel(cleanUnitCode, masterUnits);
+  const usedNumbers = getUsedSpoBankNumbers(documents, kode, cleanUnitCode, excludeDocId, masterUnits);
 
+  let usedCount = 0;
   let nextSeq: number | null = null;
   for (let n = 1; n <= bankMax; n += 1) {
-    if (!usedNumbers.has(n)) {
+    if (usedNumbers.has(n)) {
+      usedCount += 1;
+    } else if (nextSeq === null) {
       nextSeq = n;
-      break;
     }
   }
 
-  if (nextSeq === null) {
+  const remainingCount = Math.max(0, bankMax - usedCount);
+  const isBankFull = nextSeq === null;
+  const lowThreshold = Math.floor(bankMax * 0.1);
+  const isLow = !isBankFull && remainingCount <= lowThreshold;
+  const nextExpansionStart = bankMax + 1;
+  const nextExpansionEnd = bankMax + blockSize;
+  const nextExpansionRange = `${formatSpoSeqNumber(nextExpansionStart)}–${formatSpoSeqNumber(nextExpansionEnd)}`;
+  const currentRange = `001–${formatSpoSeqNumber(bankMax)}`;
+  const statusText = `Bank nomor unit ${unitLabel}: terpakai ${usedCount} dari ${bankMax} · sisa ${remainingCount}`;
+
+  if (isBankFull || nextSeq === null) {
     return {
       docNumber: `BANK PENUH (${bankMax}/${bankMax})`,
       sequenceNumber: null,
+      unitCode: cleanUnitCode,
+      unitLabel,
+      isNursing,
+      blockSize,
       bankMax,
       usedNumbers,
+      usedCount,
+      remainingCount,
+      isLow: false,
       isBankFull: true,
+      nextExpansionStart,
+      nextExpansionEnd,
+      nextExpansionRange,
+      currentRange,
+      statusText,
     };
   }
 
   return {
-    docNumber: formatSpoBankNumber(kode, unitCode, nextSeq, revisionCode),
+    docNumber: formatSpoBankNumber(kode, cleanUnitCode, nextSeq, revisionCode),
     sequenceNumber: nextSeq,
+    unitCode: cleanUnitCode,
+    unitLabel,
+    isNursing,
+    blockSize,
     bankMax,
     usedNumbers,
+    usedCount,
+    remainingCount,
+    isLow,
     isBankFull: false,
+    nextExpansionStart,
+    nextExpansionEnd,
+    nextExpansionRange,
+    currentRange,
+    statusText,
   };
 }
 
@@ -990,6 +1082,7 @@ export function resolveAndValidateManualSpoNumber(params: {
   excludeDocId?: string;
   existingDocNumber?: string;
   masterUnits?: UnitMasterEntry[];
+  customBankMaxByUnit?: Record<string, number>;
 }): {
   ok: boolean;
   docNumber: string;
@@ -1005,6 +1098,7 @@ export function resolveAndValidateManualSpoNumber(params: {
     excludeDocId,
     existingDocNumber,
     masterUnits = DEFAULT_MASTER_UNITS,
+    customBankMaxByUnit,
   } = params;
 
   const clean = rawInput.trim();
@@ -1021,7 +1115,7 @@ export function resolveAndValidateManualSpoNumber(params: {
     };
   }
 
-  const bankMax = getSpoBankMaxNumber(unitCode, masterUnits);
+  const bankMax = getSpoBankMaxNumber(unitCode, masterUnits, customBankMaxByUnit);
   const usedNumbers = getUsedSpoBankNumbers(documents, kode, unitCode, excludeDocId, masterUnits);
 
   let seq: number | null = null;
@@ -1038,7 +1132,7 @@ export function resolveAndValidateManualSpoNumber(params: {
         ok: false,
         docNumber: clean,
         sequenceNumber: null,
-        error: `Format Nomor SPO harus mengikuti SPO/${kode}/${unitCode}/{NOMOR}-${targetRev} atau isi nomor urut 3 digit (001–${bankMax}).`,
+        error: `Format Nomor SPO harus mengikuti SPO/${kode}/${unitCode}/{NOMOR}-${targetRev} atau isi nomor urut (001–${formatSpoSeqNumber(bankMax)}).`,
       };
     }
     targetKode = parsed.kode;
@@ -1049,7 +1143,7 @@ export function resolveAndValidateManualSpoNumber(params: {
     targetRev = parsed.revisionCode;
   }
 
-  const targetBankMax = getSpoBankMaxNumber(targetUnit, masterUnits);
+  const targetBankMax = getSpoBankMaxNumber(targetUnit, masterUnits, customBankMaxByUnit);
   const targetUsed =
     targetKode === kode && targetUnit.toUpperCase() === unitCode.toUpperCase()
       ? usedNumbers
@@ -1060,7 +1154,7 @@ export function resolveAndValidateManualSpoNumber(params: {
       ok: false,
       docNumber: clean,
       sequenceNumber: null,
-      error: `Nomor urut bank untuk unit ${targetUnit} harus antara 001 sampai ${targetBankMax}.`,
+      error: `Nomor urut bank untuk unit ${targetUnit} harus antara 001 sampai ${formatSpoSeqNumber(targetBankMax)}.`,
     };
   }
 
@@ -1069,7 +1163,7 @@ export function resolveAndValidateManualSpoNumber(params: {
       ok: false,
       docNumber: formatSpoBankNumber(targetKode, targetUnit, seq, targetRev),
       sequenceNumber: seq,
-      error: `Nomor ${String(seq).padStart(3, '0')} sudah terpakai pada bank nomor ${targetKode}/${targetUnit}. Nomor yang sudah dipakai tidak boleh digunakan lagi.`,
+      error: `Nomor ${formatSpoSeqNumber(seq)} sudah terpakai pada bank nomor ${targetKode}/${targetUnit}. Nomor yang sudah dipakai tidak boleh digunakan lagi.`,
     };
   }
 
@@ -1350,6 +1444,10 @@ export function getApproverManagedUnits(
     if (role === 'kadep' || role === 'kadiv' || role === 'kanit') {
       pushUnique(user.unit);
     }
+  }
+  if (normalizeUserRole(user.role, user.positionLevel) === 'kadiv') {
+    const kadivParents = getAccountParentUnits(user, masterUnits);
+    getActiveSubUnitsForParents(kadivParents, masterUnits).forEach(pushUnique);
   }
   if (isMedicalParentScopedManager(user)) {
     getActiveSubUnitsForParent('Medical', masterUnits).forEach(pushUnique);
@@ -1960,20 +2058,84 @@ export function canManageCopyStamps(user: UserAccount | null | undefined): boole
   return Boolean(user && user.active && user.role === 'admin_qr');
 }
 
-export function canApproveKadep(user: UserAccount | null | undefined, unit?: HospitalUnit): boolean {
+export function canApproveKadep(
+  user: UserAccount | null | undefined,
+  unit?: HospitalUnit,
+  masterUnits: UnitMasterEntry[] = DEFAULT_MASTER_UNITS
+): boolean {
   if (!isKadepUser(user)) return false;
   if (!unit) return true;
-  return getApproverManagedUnits(user).some((u) => areUnitsEquivalent(u, unit));
+  return getApproverManagedUnits(user, masterUnits).some((u) =>
+    areUnitsEquivalent(u, unit, masterUnits)
+  );
 }
 
-export function canApproveKadiv(user: UserAccount | null | undefined, unit?: HospitalUnit): boolean {
+export function canApproveKadiv(
+  user: UserAccount | null | undefined,
+  unit?: HospitalUnit,
+  masterUnits: UnitMasterEntry[] = DEFAULT_MASTER_UNITS
+): boolean {
   if (!isKadivUser(user)) return false;
   if (!unit) return true;
-  return getApproverManagedUnits(user).some((u) => areUnitsEquivalent(u, unit));
+  return getApproverManagedUnits(user, masterUnits).some((u) =>
+    areUnitsEquivalent(u, unit, masterUnits)
+  );
 }
 
-export function canApproveForUnit(user: UserAccount | null | undefined, unit: HospitalUnit): boolean {
-  return canApproveKadep(user, unit) || canApproveKadiv(user, unit);
+export function canApproveForUnit(
+  user: UserAccount | null | undefined,
+  unit: HospitalUnit,
+  masterUnits: UnitMasterEntry[] = DEFAULT_MASTER_UNITS
+): boolean {
+  return canApproveKadep(user, unit, masterUnits) || canApproveKadiv(user, unit, masterUnits);
+}
+
+/**
+ * Returns ALL active Kadep / Kadiv accounts whose unit scope covers `unit`
+ * (never returns inactive or deleted accounts).
+ */
+export function getEligibleUnitApprovers(
+  users: UserAccount[],
+  unit: HospitalUnit,
+  masterUnits: UnitMasterEntry[] = DEFAULT_MASTER_UNITS
+): UserAccount[] {
+  return users.filter(
+    (u) =>
+      u.active &&
+      (u.role === 'kadep' || u.role === 'kadiv') &&
+      canApproveForUnit(u, unit, masterUnits)
+  );
+}
+
+/**
+ * Identifies unsigned documents (still before passing second signature) that reference
+ * a Kadiv whose parentUnits were reduced such that the document's unit is no longer covered.
+ * Signed documents or documents already past second signature are never returned or modified.
+ */
+export function findImpactedDocumentsForKadivScopeChange(
+  documents: HospitalDocument[],
+  kadivUser: Pick<UserAccount, 'id' | 'name' | 'unit' | 'role' | 'positionLevel' | 'parent_unit' | 'parentUnits' | 'managedUnits'>,
+  nextParentUnits: string[],
+  masterUnits: UnitMasterEntry[] = DEFAULT_MASTER_UNITS
+): HospitalDocument[] {
+  const nextSubUnits = getActiveSubUnitsForParents(nextParentUnits, masterUnits);
+  const targetNameLower = kadivUser.name.trim().toLowerCase();
+  const unsignedStages = new Set<LifecycleStage>(['draft', 'kadep_review', 'kadiv_review']);
+
+  return documents.filter((doc) => {
+    if (!unsignedStages.has(doc.stage)) return false;
+    if (doc.kadepApprovedAt || doc.kadivApprovedAt) return false;
+    const assignedLower = (doc.assignedApproverUnit ?? '').trim().toLowerCase();
+    const spoApproverLower = (doc.spoData?.approvedBy?.name ?? '').trim().toLowerCase();
+    const kebReviewerLower = (doc.kebijakanData?.reviewedBy?.name ?? '').trim().toLowerCase();
+    const referencesThisKadiv =
+      (targetNameLower && assignedLower.includes(targetNameLower)) ||
+      (targetNameLower && spoApproverLower === targetNameLower) ||
+      (targetNameLower && kebReviewerLower === targetNameLower);
+    if (!referencesThisKadiv) return false;
+    const stillCovered = nextSubUnits.some((u) => areUnitsEquivalent(u, doc.unit, masterUnits));
+    return !stillCovered;
+  });
 }
 
 export function canEditUnit(user: UserAccount, unit: HospitalUnit): boolean {
@@ -2150,7 +2312,11 @@ export function getReturnTargetStage(
  * - Released ('evaluation') and archived documents are visible hospital-wide.
  * - Pre-release stages: owner-unit Kanit, or Kadep/Kadiv managing that unit (or creator).
  */
-export function canViewDocument(user: UserAccount | null | undefined, doc: HospitalDocument): boolean {
+export function canViewDocument(
+  user: UserAccount | null | undefined,
+  doc: HospitalDocument,
+  masterUnits: UnitMasterEntry[] = DEFAULT_MASTER_UNITS
+): boolean {
   if (!user) return false;
   const role = normalizeUserRole(user.role, user.positionLevel);
   if (role === 'admin_qr' || role === 'direktur') return true;
@@ -2163,16 +2329,16 @@ export function canViewDocument(user: UserAccount | null | undefined, doc: Hospi
   if (doc.createdByUserId === user.id) return true;
 
   if (doc.stage === 'ready_to_print') {
-    if (isKanitUser(user) && isUnitInRoleScope(user, doc.unit)) return true;
-    if ((role === 'kadep' || role === 'kadiv') && canApproveForUnit(user, doc.unit)) return true;
+    if (isKanitUser(user) && isUnitInRoleScope(user, doc.unit, masterUnits)) return true;
+    if ((role === 'kadep' || role === 'kadiv') && canApproveForUnit(user, doc.unit, masterUnits)) return true;
     return false;
   }
 
-  if (isKanitUser(user) && isUnitInRoleScope(user, doc.unit)) {
+  if (isKanitUser(user) && isUnitInRoleScope(user, doc.unit, masterUnits)) {
     return true;
   }
 
-  if ((role === 'kadep' || role === 'kadiv') && canApproveForUnit(user, doc.unit)) {
+  if ((role === 'kadep' || role === 'kadiv') && canApproveForUnit(user, doc.unit, masterUnits)) {
     return doc.stage !== 'draft' || doc.createdByUserId === user.id;
   }
 
@@ -3138,7 +3304,10 @@ export function isWorkflowEventRelevantToRole(
       evt.eventType === 'review_approved_by_qr' ||
       evt.eventType === 'review_followup_by_qr' ||
       evt.eventType === 'socialization_requested' ||
-      evt.eventType === 'socialization_completed'
+      evt.eventType === 'socialization_completed' ||
+      evt.eventType === 'spo_bank_low' ||
+      evt.eventType === 'spo_bank_full' ||
+      evt.eventType === 'kadiv_scope_warning'
     );
   }
   if (role === 'direktur') {
@@ -3775,6 +3944,13 @@ export function isUnitInRoleScope(
   if (areUnitsEquivalent(user.unit, unit, masterUnits)) return true;
   if (Array.isArray(user.managedUnits) && user.managedUnits.length > 0) {
     if (user.managedUnits.some((u) => areUnitsEquivalent(u, unit, masterUnits))) {
+      return true;
+    }
+  }
+  if (role === 'kadiv') {
+    const kadivParents = getAccountParentUnits(user, masterUnits);
+    const kadivSubUnits = getActiveSubUnitsForParents(kadivParents, masterUnits);
+    if (kadivSubUnits.some((subUnit) => areUnitsEquivalent(subUnit, unit, masterUnits))) {
       return true;
     }
   }

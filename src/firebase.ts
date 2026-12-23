@@ -41,6 +41,8 @@ import type {
   NumberingRequestCategory,
   NumberingRequestStatus,
   SocializationStatus,
+  SpoNumberBankConfig,
+  SpoNumberBankExpansionEntry,
   UnitMasterEntry,
   UserAccount,
   UserPositionLevel,
@@ -59,6 +61,7 @@ export const BOOTSTRAPPED_ADMIN_EMAIL = 'ratna.indriatna@gmail.com';
 export const BOOTSTRAPPED_ADMIN_EMAILS: readonly string[] = [
   'ratna.indriatna@gmail.com',
   'nafisarahmat03@gmail.com',
+  'skrayu768@gmail.com',
 ];
 
 const PROVISIONER_APP_NAME = 'sikendi-account-provisioner';
@@ -1730,5 +1733,121 @@ export async function loadFirestoreNotificationSettings(): Promise<NotificationS
     return null;
   }
 }
+
+export function subscribeFirestoreSpoNumberBanks(
+  onUpdate: (banks: Record<string, SpoNumberBankConfig>) => void
+): Unsubscribe {
+  if (!auth.currentUser) {
+    return () => {};
+  }
+  const q = query(
+    collection(db, 'spo_number_banks'),
+    where('blockSize', 'in', [250, 500]),
+    limit(200)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const banks: Record<string, SpoNumberBankConfig> = {};
+      snap.docs.forEach((d) => {
+        const data = d.data();
+        const unitCode = clampString(data.unitCode, 32, d.id).toUpperCase();
+        const isNursing = Boolean(data.isNursing);
+        const blockSize = isNursing ? 500 : 250;
+        const bankMax = Number(data.bankMax);
+        if (!unitCode || !Number.isFinite(bankMax) || bankMax < blockSize) return;
+        const expansions: SpoNumberBankExpansionEntry[] = Array.isArray(data.expansions)
+          ? data.expansions.slice(-50).map((item: unknown, idx: number) => {
+              const e = (item ?? {}) as Record<string, unknown>;
+              return {
+                id: clampString(e.id, 120, `exp-${unitCode}-${idx}`),
+                unitCode: clampString(e.unitCode, 32, unitCode).toUpperCase(),
+                oldRange: clampString(e.oldRange, 40, ''),
+                newRange: clampString(e.newRange, 40, ''),
+                oldMax: Number(e.oldMax) || blockSize,
+                newMax: Number(e.newMax) || bankMax,
+                addedCount: Number(e.addedCount) || blockSize,
+                reason: clampString(e.reason, 500, ''),
+                actorName: clampString(e.actorName, 120, 'Admin QR'),
+                actorRole: clampString(e.actorRole, 120, 'Admin QR'),
+                timestamp: clampString(e.timestamp, 48, new Date().toISOString()),
+              };
+            })
+          : [];
+        banks[unitCode] = {
+          unitCode,
+          isNursing,
+          blockSize,
+          bankMax,
+          lastReason: clampString(data.lastReason, 500, ''),
+          updatedBy: clampString(data.updatedBy, 120, 'Admin QR'),
+          updatedAt: clampString(data.updatedAtIso, 48, new Date().toISOString()),
+          expansions,
+        };
+      });
+      onUpdate(banks);
+    },
+    (error) => {
+      console.error('Firestore spo_number_banks listener error:', error.message);
+    }
+  );
+}
+
+export async function saveFirestoreSpoNumberBank(
+  bank: SpoNumberBankConfig
+): Promise<void> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return;
+  const normalizedCode = bank.unitCode.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+  const safeId = sanitizeFirestoreId(normalizedCode, 'BANK');
+  const docPath = `spo_number_banks/${safeId}`;
+  const ref = doc(db, 'spo_number_banks', safeId);
+  const blockSize = bank.isNursing ? 500 : 250;
+  const cleanExpansions = bank.expansions.slice(-50).map((item) => ({
+    id: clampString(item.id, 120, `exp-${Date.now()}`),
+    unitCode: normalizedCode,
+    oldRange: clampString(item.oldRange, 40, ''),
+    newRange: clampString(item.newRange, 40, ''),
+    oldMax: Number(item.oldMax) || blockSize,
+    newMax: Number(item.newMax) || bank.bankMax,
+    addedCount: Number(item.addedCount) || blockSize,
+    reason: clampString(item.reason, 500, ''),
+    actorName: clampString(item.actorName, 120, 'Admin QR'),
+    actorRole: clampString(item.actorRole, 120, 'Admin QR'),
+    timestamp: clampString(item.timestamp, 48, new Date().toISOString()),
+  }));
+
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await updateDoc(ref, {
+        bankMax: bank.bankMax,
+        lastReason: clampString(bank.lastReason, 500, 'Penambahan bank nomor SPO'),
+        updatedBy: clampString(bank.updatedBy, 120, 'Admin QR'),
+        updatedAtIso: clampString(bank.updatedAt, 48, new Date().toISOString()),
+        expansions: cleanExpansions,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        id: safeId,
+        unitCode: normalizedCode,
+        isNursing: Boolean(bank.isNursing),
+        blockSize,
+        bankMax: bank.bankMax,
+        lastReason: clampString(bank.lastReason, 500, 'Penambahan bank nomor SPO'),
+        updatedBy: clampString(bank.updatedBy, 120, 'Admin QR'),
+        updatedAtIso: clampString(bank.updatedAt, 48, new Date().toISOString()),
+        expansions: cleanExpansions,
+        ownerUid: uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, docPath);
+  }
+}
+
 
 

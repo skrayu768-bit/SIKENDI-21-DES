@@ -30,11 +30,13 @@ import {
   REVISION_DOC_NUMBER_PLACEHOLDER,
   REVISION_ROW_DELETE_LOCKED_TOOLTIP,
   buildTitleSyncedFileName,
+  calculateThreeYearExpiryDate,
   canApproveForUnit,
   canDeleteRevisionRow,
   canEditRevisionContent,
   canEditRevisionDocNumber,
   canManageDocNumber,
+  getEligibleUnitApprovers,
   getInitialSubmissionStage,
   getNextDocumentNumber,
   isOfficialRevisionDocNumber,
@@ -147,7 +149,7 @@ export const KebijakanBuilderForm: React.FC<KebijakanBuilderFormProps> = ({
   onSecondarySaveEdit,
   onCancelEdit,
 }) => {
-  const { currentUser, users, documents, createDocument, jumpToDocuments, addToast } = useAppStore();
+  const { currentUser, users, documents, masterUnits, createDocument, jumpToDocuments, addToast } = useAppStore();
 
   const isEditMode = mode === 'edit' && Boolean(initialDocument);
   const isLockedByQrNumbering = !isEditMode && Boolean(lockedByQrNumbering);
@@ -169,14 +171,12 @@ export const KebijakanBuilderForm: React.FC<KebijakanBuilderFormProps> = ({
       ? 'Ajukan Persetujuan Kadiv'
       : 'Ajukan Persetujuan Kadep';
 
-  const unitApprover = useMemo(
-    () =>
-      users.find(
-        (u) =>
-          (u.role === 'kadep' || u.role === 'kadiv') && u.active && canApproveForUnit(u, unit)
-      ),
-    [users, unit]
+  const eligibleApprovers = useMemo(
+    () => getEligibleUnitApprovers(users, unit, masterUnits),
+    [users, unit, masterUnits]
   );
+
+  const unitApprover = eligibleApprovers[0];
 
   const [activeStep, setActiveStep] = useState<KebijakanStep>(isEditMode ? 'isi' : 'identitas');
   const [numberingMode, setNumberingMode] = useState<'auto' | 'manual'>(
@@ -189,7 +189,14 @@ export const KebijakanBuilderForm: React.FC<KebijakanBuilderFormProps> = ({
       ? initialDocument.docNumber
       : ''
   );
-  const [expiryDate, setExpiryDate] = useState(initialDocument?.expiryDate ?? '');
+  const initialEffectiveVal = initKb?.effectiveDate || initialDocument?.effectiveDate || today;
+  const [expiryDate, setExpiryDate] = useState(
+    isEditMode
+      ? (initialDocument?.expiryDate ?? '')
+      : initialEffectiveVal
+      ? calculateThreeYearExpiryDate(initialEffectiveVal)
+      : ''
+  );
   const [tagsText, setTagsText] = useState(initialDocument?.tags?.join(', ') ?? '');
   const [editComment, setEditComment] = useState('');
   const [busyAction, setBusyAction] = useState<
@@ -210,9 +217,7 @@ export const KebijakanBuilderForm: React.FC<KebijakanBuilderFormProps> = ({
   const [issueDate, setIssueDate] = useState(
     initKb?.issueDate || initialDocument?.documentDate || today
   );
-  const [effectiveDate, setEffectiveDate] = useState(
-    initKb?.effectiveDate || initialDocument?.effectiveDate || today
-  );
+  const [effectiveDate, setEffectiveDate] = useState(initialEffectiveVal);
   const [lastReviewDate, setLastReviewDate] = useState(
     normalizeToDateInputValue(initKb?.lastReviewDate)
   );
@@ -816,7 +821,7 @@ export const KebijakanBuilderForm: React.FC<KebijakanBuilderFormProps> = ({
         revisionNumber: isAdminQr ? effectiveRevisionNumber : '00',
         documentDate: issueDate,
         effectiveDate,
-        expiryDate: isAdminQr ? expiryDate : '',
+        expiryDate: effectiveDate ? calculateThreeYearExpiryDate(effectiveDate) : '',
         wordFileName: syncedWordName,
         wordFileBase64: docxDataUrl,
         pdfFileName: syncedPdfName,
@@ -1097,7 +1102,7 @@ export const KebijakanBuilderForm: React.FC<KebijakanBuilderFormProps> = ({
                       (Mode Manual) <span className="text-rose-600">*</span>
                     </>
                   ) : (
-                    '(Wewenang Admin QR)'
+                    ''
                   )
                 ) : (
                   '(Khusus Admin QR)'
@@ -1214,7 +1219,9 @@ export const KebijakanBuilderForm: React.FC<KebijakanBuilderFormProps> = ({
                 type="date"
                 value={effectiveDate}
                 onChange={(e) => {
-                  setEffectiveDate(e.target.value);
+                  const nextEff = e.target.value;
+                  setEffectiveDate(nextEff);
+                  setExpiryDate(nextEff ? calculateThreeYearExpiryDate(nextEff) : '');
                   clearFieldError('effectiveDate');
                 }}
                 className={fieldInputClass(
@@ -1230,23 +1237,20 @@ export const KebijakanBuilderForm: React.FC<KebijakanBuilderFormProps> = ({
             </div>
             <div>
               <label htmlFor="keb-expiry" className="block text-xs font-semibold text-slate-700">
-                Tanggal Kadaluarsa{' '}
-                {!isAdminQr && <span className="text-slate-400 font-normal">(Khusus Admin QR)</span>}
+                Tanggal Kadaluarsa
               </label>
-              {isAdminQr ? (
-                <input
-                  id="keb-expiry"
-                  type="date"
-                  value={expiryDate}
-                  onChange={(e) => setExpiryDate(e.target.value)}
-                  className="mt-1.5 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 font-mono text-sm focus:border-[#0065A4] focus:outline-none"
-                />
-              ) : (
-                <div className="mt-1.5 rounded-xl border border-slate-200 bg-slate-100 px-3 py-2 text-xs text-slate-500 flex items-center gap-2">
-                  <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                  <span>Ditetapkan oleh Admin QR</span>
-                </div>
-              )}
+              <input
+                id="keb-expiry"
+                type="date"
+                value={expiryDate}
+                readOnly
+                disabled
+                aria-readonly="true"
+                className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-100 px-3 py-2 font-mono text-sm text-slate-600 cursor-not-allowed focus:outline-none"
+              />
+              <p className="mt-1 text-[11px] text-slate-500">
+                Otomatis 3 tahun dari Tanggal Efektif
+              </p>
             </div>
           </div>
 
@@ -1647,6 +1651,41 @@ export const KebijakanBuilderForm: React.FC<KebijakanBuilderFormProps> = ({
 
             <div className="rounded-2xl border border-slate-200/90 bg-white/80 p-4 space-y-3">
               <span className="text-xs font-bold text-[#0065A4]">2. Ditinjau oleh (Kadep / Kadiv)</span>
+              {eligibleApprovers.length > 0 && (
+                <div>
+                  <label
+                    htmlFor="keb-approver-select"
+                    className="block text-[11px] font-semibold text-slate-600"
+                  >
+                    Pilih Pejabat (Sesuai Cakupan Unit {unit})
+                  </label>
+                  <select
+                    id="keb-approver-select"
+                    value={
+                      eligibleApprovers.find(
+                        (u) => u.name.trim().toLowerCase() === reviewedName.trim().toLowerCase()
+                      )?.id ?? ''
+                    }
+                    onChange={(e) => {
+                      const picked = eligibleApprovers.find((u) => u.id === e.target.value);
+                      if (picked) {
+                        setReviewedName(picked.name);
+                        setReviewedTitle(picked.title);
+                        clearFieldError('reviewedName');
+                        clearFieldError('reviewedTitle');
+                      }
+                    }}
+                    className="mt-1 w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-900 focus:border-[#0065A4] focus:outline-none"
+                  >
+                    <option value="">-- Pilih Kadep / Kadiv --</option>
+                    {eligibleApprovers.map((u) => (
+                      <option key={u.id} value={u.id}>
+                        {u.name} — {u.title}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
               <div data-field-key="reviewedName">
                 <label className="block text-[11px] font-semibold text-slate-600">
                   Nama Lengkap <span className="text-rose-600">*</span>

@@ -454,6 +454,31 @@ export interface NotificationSettings {
   updatedAt?: string;
 }
 
+export interface SpoNumberBankExpansionEntry {
+  id: string;
+  unitCode: string;
+  oldRange: string;
+  newRange: string;
+  oldMax: number;
+  newMax: number;
+  addedCount: number;
+  reason: string;
+  actorName: string;
+  actorRole: string;
+  timestamp: string; // ISO UTC (rendered in WIB)
+}
+
+export interface SpoNumberBankConfig {
+  unitCode: string;
+  isNursing: boolean;
+  blockSize: 250 | 500;
+  bankMax: number;
+  expansions: SpoNumberBankExpansionEntry[];
+  lastReason?: string;
+  updatedBy?: string;
+  updatedAt?: string;
+}
+
 export type ExpiryAlertWindow = 'H-1 Bulan' | 'H-3 Bulan' | 'H-6 Bulan' | 'Expired' | null;
 
 export interface UserAccount {
@@ -899,7 +924,10 @@ export type WorkflowEventType =
   | 'review_approved_by_qr'
   | 'review_followup_by_qr'
   | 'socialization_requested'
-  | 'socialization_completed';
+  | 'socialization_completed'
+  | 'spo_bank_low'
+  | 'spo_bank_full'
+  | 'kadiv_scope_warning';
 
 export interface WorkflowEventNotification {
   id: string;

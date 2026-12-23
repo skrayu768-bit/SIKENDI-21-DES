@@ -34,9 +34,13 @@ import {
   groupMasterUnitsByDivision,
 } from '../data/masterData';
 import {
+  KADIV_MIN_PARENT_UNIT_ERROR,
   buildAccountUnitHierarchyPayload,
   buildAutoJobTitle,
   buildUnitHierarchy,
+  formatParentUnitsShortSummary,
+  getAccountParentUnits,
+  getActiveSubUnitsForParents,
   hasIncompleteAccountUnitScope,
   resolveParentUnitForUnit,
   resolveParentUnitsForSelection,
@@ -44,6 +48,7 @@ import {
   toggleSubUnitSelection,
 } from '../utils/unitHierarchy';
 import { HierarchicalUnitSelector } from './HierarchicalUnitSelector';
+import { KadivParentUnitMultiSelect } from './KadivParentUnitMultiSelect';
 import { TRIAL_ARRO_ACCOUNTS } from '../data/seedData';
 
 const MHKN_DIVISIONS = ['Medical', 'Ancillary', 'Komite', 'Nursing', 'Management'] as const;
@@ -142,8 +147,17 @@ export const AccountsView: React.FC = () => {
       });
       if (!res.ok && res.error) {
         setTrialResultMsg({ type: 'error', text: res.error });
-      } else if (res.failed.length > 0 && res.error) {
-        setTrialResultMsg({ type: 'error', text: res.error });
+      } else if (res.failed.length > 0) {
+        const summary = res.failed
+          .slice(0, 3)
+          .map((item) => `${item.email}: ${item.reason}`)
+          .join(' | ');
+        setTrialResultMsg({
+          type: 'error',
+          text:
+            res.error ||
+            `${res.failed.length} akun gagal disinkronkan (${summary}).`,
+        });
       } else {
         setTrialResultMsg({
           type: 'success',
@@ -176,6 +190,8 @@ export const AccountsView: React.FC = () => {
   const [positionLevel, setPositionLevel] = useState<UserPositionLevel>('kanit');
   const [unit, setUnit] = useState<HospitalUnit>('IGD');
   const [parentUnit, setParentUnit] = useState<string | undefined>('Nursing');
+  const [kadivParentUnits, setKadivParentUnits] = useState<string[]>([]);
+  const [kadivParentError, setKadivParentError] = useState('');
   const [managedUnits, setManagedUnits] = useState<HospitalUnit[]>(['IGD']);
   const [errorMsg, setErrorMsg] = useState('');
   const [isCreating, setIsCreating] = useState(false);
@@ -189,6 +205,8 @@ export const AccountsView: React.FC = () => {
   const [editTitle, setEditTitle] = useState('');
   const [editUnit, setEditUnit] = useState<HospitalUnit>('IGD');
   const [editParentUnit, setEditParentUnit] = useState<string | undefined>('Nursing');
+  const [editKadivParentUnits, setEditKadivParentUnits] = useState<string[]>([]);
+  const [editKadivParentError, setEditKadivParentError] = useState('');
   const [editManagedUnits, setEditManagedUnits] = useState<HospitalUnit[]>([]);
   const [editActive, setEditActive] = useState<boolean>(true);
   const [editNewAuthPassword, setEditNewAuthPassword] = useState('');
@@ -258,7 +276,11 @@ export const AccountsView: React.FC = () => {
     if (!email.trim() || !email.includes('@')) missing.push('Email Karyawan');
     if (password.trim().length < 6) missing.push('Kata Sandi Awal (min. 6 karakter)');
     if (!title.trim()) missing.push('Nama Jabatan Lengkap');
-    if (role === 'kanit' || role === 'kadep' || role === 'kadiv') {
+    if (role === 'kadiv') {
+      if (kadivParentUnits.length === 0) {
+        missing.push('Minimal 1 unit induk');
+      }
+    } else if (role === 'kanit' || role === 'kadep') {
       if (managedUnits.length === 0) {
         missing.push('Minimal 1 unit di kolom kiri');
       } else if (!unit.trim()) {
@@ -266,14 +288,18 @@ export const AccountsView: React.FC = () => {
       }
     }
     return missing;
-  }, [name, email, password, title, role, managedUnits, unit]);
+  }, [name, email, password, title, role, managedUnits, unit, kadivParentUnits]);
 
   const editMissingFields = useMemo(() => {
     const missing: string[] = [];
     if (!editName.trim()) missing.push('Nama Lengkap');
     if (!editEmail.trim() || !editEmail.includes('@')) missing.push('Email Karyawan');
     if (!editTitle.trim()) missing.push('Nama Jabatan Lengkap');
-    if (editRole === 'kanit' || editRole === 'kadep' || editRole === 'kadiv') {
+    if (editRole === 'kadiv') {
+      if (editKadivParentUnits.length === 0) {
+        missing.push('Minimal 1 unit induk');
+      }
+    } else if (editRole === 'kanit' || editRole === 'kadep') {
       if (editManagedUnits.length === 0) {
         missing.push('Minimal 1 unit di kolom kiri');
       } else if (!editUnit.trim()) {
@@ -281,7 +307,7 @@ export const AccountsView: React.FC = () => {
       }
     }
     return missing;
-  }, [editName, editEmail, editTitle, editRole, editManagedUnits, editUnit]);
+  }, [editName, editEmail, editTitle, editRole, editManagedUnits, editUnit, editKadivParentUnits]);
 
   const ancillaryUnitNames = useMemo(
     () => getDivisionUnits('Ancillary', masterUnits).map((u) => u.name),
@@ -363,17 +389,53 @@ export const AccountsView: React.FC = () => {
       nextUnits.find((u) => u.toLowerCase() === unit.toLowerCase()) ?? nextUnits[0] ?? '';
     setManagedUnits(nextUnits);
     setUnit(nextPrimary);
-    const resolvedParent = resolveParentUnitsForSelection(
+    const resolvedRes = resolveParentUnitsForSelection(
       nextUnits,
       nextPrimary || undefined,
       masterUnits
-    ).parent_unit;
+    );
+    const resolvedParent = resolvedRes.parent_unit;
     setParentUnit(resolvedParent);
+    if (nextRole === 'kadiv') {
+      const nextParents =
+        kadivParentUnits.length > 0 ? kadivParentUnits : resolvedRes.parentUnits;
+      setKadivParentUnits(nextParents);
+      setKadivParentError('');
+      if (nextParents.length > 0) {
+        const expanded = getActiveSubUnitsForParents(nextParents, masterUnits);
+        setManagedUnits(expanded);
+        if (!expanded.some((u) => u.toLowerCase() === nextPrimary.toLowerCase())) {
+          setUnit(expanded[0] ?? nextPrimary);
+        }
+      }
+    } else {
+      setKadivParentError('');
+    }
     syncAutoCreateTitle({
       nextRole,
       nextPosition: nextPos,
       nextUnit: nextPrimary,
       nextParent: resolvedParent,
+    });
+  };
+
+  const handleCreateKadivParentUnitsChange = (nextParents: string[]) => {
+    setKadivParentUnits(nextParents);
+    if (nextParents.length > 0 && kadivParentError) setKadivParentError('');
+    const expanded = getActiveSubUnitsForParents(nextParents, masterUnits);
+    setManagedUnits(expanded);
+    const nextPrimary = expanded.some((u) => u.toLowerCase() === unit.toLowerCase())
+      ? unit
+      : expanded[0] ?? '';
+    setUnit(nextPrimary);
+    const nextPrimaryParent =
+      resolveParentUnitForUnit(nextPrimary, masterUnits) ?? nextParents[0];
+    setParentUnit(nextPrimaryParent);
+    syncAutoCreateTitle({
+      nextRole: role,
+      nextPosition: positionLevel,
+      nextUnit: nextPrimary,
+      nextParent: nextParents.length > 1 ? nextParents.join(', ') : nextPrimaryParent,
     });
   };
 
@@ -413,6 +475,15 @@ export const AccountsView: React.FC = () => {
     if (!didCascade) {
       // Kanit: never auto-select all sub-units when parent is toggled
       return;
+    }
+    if (role === 'kadiv') {
+      const resolvedParents = resolveParentUnitsForSelection(
+        nextSelected,
+        undefined,
+        masterUnits
+      ).parentUnits;
+      setKadivParentUnits(resolvedParents);
+      if (resolvedParents.length > 0 && kadivParentError) setKadivParentError('');
     }
     setManagedUnits(nextSelected);
     if (isNowSelected) {
@@ -457,6 +528,18 @@ export const AccountsView: React.FC = () => {
     );
     const nextSelected = toggleSubUnitSelection(managedUnits, subUnitName);
     setManagedUnits(nextSelected);
+
+    const resolvedAll = resolveParentUnitsForSelection(
+      nextSelected,
+      undefined,
+      masterUnits
+    );
+    if (role === 'kadiv') {
+      setKadivParentUnits(resolvedAll.parentUnits);
+      if (resolvedAll.parentUnits.length > 0 && kadivParentError) {
+        setKadivParentError('');
+      }
+    }
 
     if (!wasSelected) {
       const nextPrimary =
@@ -509,6 +592,13 @@ export const AccountsView: React.FC = () => {
       nextPrimary || undefined,
       masterUnits
     );
+    if (role === 'kadiv') {
+      const allParents = unitHierarchyGroups
+        .filter((g) => !g.isUnassignedGroup)
+        .map((g) => g.parentUnit);
+      setKadivParentUnits(allParents.length > 0 ? allParents : resolved.parentUnits);
+      setKadivParentError('');
+    }
     setParentUnit(resolved.parent_unit);
     syncAutoCreateTitle({
       nextRole: role,
@@ -522,6 +612,9 @@ export const AccountsView: React.FC = () => {
     setManagedUnits([]);
     setUnit('');
     setParentUnit(undefined);
+    if (role === 'kadiv') {
+      setKadivParentUnits([]);
+    }
     syncAutoCreateTitle({
       nextRole: role,
       nextPosition: positionLevel,
@@ -554,6 +647,15 @@ export const AccountsView: React.FC = () => {
         ? managedUnits
         : [...managedUnits, createdUnit.name];
       setManagedUnits(nextSelected);
+      if (role === 'kadiv') {
+        const syncedParents = resolveParentUnitsForSelection(
+          nextSelected,
+          undefined,
+          masterUnits
+        ).parentUnits;
+        setKadivParentUnits(syncedParents);
+        if (syncedParents.length > 0 && kadivParentError) setKadivParentError('');
+      }
       const nextPrimary = unit.trim() && nextSelected.some((u) => u.toLowerCase() === unit.toLowerCase())
         ? unit
         : createdUnit.name;
@@ -590,6 +692,15 @@ export const AccountsView: React.FC = () => {
     if (!didCascade) {
       return;
     }
+    if (editRole === 'kadiv') {
+      const resolvedParents = resolveParentUnitsForSelection(
+        nextSelected,
+        undefined,
+        masterUnits
+      ).parentUnits;
+      setEditKadivParentUnits(resolvedParents);
+      if (resolvedParents.length > 0 && editKadivParentError) setEditKadivParentError('');
+    }
     setEditManagedUnits(nextSelected);
     if (isNowSelected) {
       const nextPrimary = nextSelected.some((u) => u.toLowerCase() === editUnit.toLowerCase())
@@ -611,6 +722,18 @@ export const AccountsView: React.FC = () => {
     }
   };
 
+  const handleEditKadivParentUnitsChange = (nextParents: string[]) => {
+    setEditKadivParentUnits(nextParents);
+    if (nextParents.length > 0 && editKadivParentError) setEditKadivParentError('');
+    const expanded = getActiveSubUnitsForParents(nextParents, masterUnits);
+    setEditManagedUnits(expanded);
+    const nextPrimary = expanded.some((u) => u.toLowerCase() === editUnit.toLowerCase())
+      ? editUnit
+      : expanded[0] ?? '';
+    setEditUnit(nextPrimary);
+    setEditParentUnit(resolveParentUnitForUnit(nextPrimary, masterUnits) ?? nextParents[0]);
+  };
+
   const handleToggleEditSubUnit = (
     parentName: string,
     subUnitName: HospitalUnit
@@ -620,6 +743,18 @@ export const AccountsView: React.FC = () => {
     );
     const nextSelected = toggleSubUnitSelection(editManagedUnits, subUnitName);
     setEditManagedUnits(nextSelected);
+
+    if (editRole === 'kadiv') {
+      const resolvedParents = resolveParentUnitsForSelection(
+        nextSelected,
+        undefined,
+        masterUnits
+      ).parentUnits;
+      setEditKadivParentUnits(resolvedParents);
+      if (resolvedParents.length > 0 && editKadivParentError) {
+        setEditKadivParentError('');
+      }
+    }
 
     if (!wasSelected) {
       const nextPrimary =
@@ -660,6 +795,13 @@ export const AccountsView: React.FC = () => {
       nextPrimary || undefined,
       masterUnits
     );
+    if (editRole === 'kadiv') {
+      const allParents = unitHierarchyGroups
+        .filter((g) => !g.isUnassignedGroup)
+        .map((g) => g.parentUnit);
+      setEditKadivParentUnits(allParents.length > 0 ? allParents : resolved.parentUnits);
+      setEditKadivParentError('');
+    }
     setEditParentUnit(resolved.parent_unit);
   };
 
@@ -667,6 +809,9 @@ export const AccountsView: React.FC = () => {
     setEditManagedUnits([]);
     setEditUnit('');
     setEditParentUnit(undefined);
+    if (editRole === 'kadiv') {
+      setEditKadivParentUnits([]);
+    }
   };
 
   const handleQuickAddEditUnit = (input: {
@@ -693,6 +838,15 @@ export const AccountsView: React.FC = () => {
         ? editManagedUnits
         : [...editManagedUnits, createdUnit.name];
       setEditManagedUnits(nextSelected);
+      if (editRole === 'kadiv') {
+        const syncedParents = resolveParentUnitsForSelection(
+          nextSelected,
+          undefined,
+          masterUnits
+        ).parentUnits;
+        setEditKadivParentUnits(syncedParents);
+        if (syncedParents.length > 0 && editKadivParentError) setEditKadivParentError('');
+      }
       const nextPrimary =
         editUnit.trim() && nextSelected.some((u) => u.toLowerCase() === editUnit.toLowerCase())
           ? editUnit
@@ -715,7 +869,13 @@ export const AccountsView: React.FC = () => {
       setErrorMsg('Kata sandi minimal 6 karakter.');
       return;
     }
-    if ((role === 'kanit' || role === 'kadep' || role === 'kadiv') && managedUnits.length === 0) {
+    if (role === 'kadiv') {
+      if (kadivParentUnits.length === 0) {
+        setKadivParentError(KADIV_MIN_PARENT_UNIT_ERROR);
+        setErrorMsg(KADIV_MIN_PARENT_UNIT_ERROR);
+        return;
+      }
+    } else if ((role === 'kanit' || role === 'kadep') && managedUnits.length === 0) {
       setErrorMsg('Pilih minimal 1 unit/sub-unit wewenang pada hierarki unit.');
       return;
     }
@@ -724,6 +884,7 @@ export const AccountsView: React.FC = () => {
       primaryUnit: unit,
       selectedUnits: managedUnits,
       explicitParentUnit: parentUnit,
+      explicitParentUnits: role === 'kadiv' ? kadivParentUnits : undefined,
       masterUnits,
     });
     setIsCreating(true);
@@ -759,6 +920,8 @@ export const AccountsView: React.FC = () => {
       setPositionLevel('kanit');
       setUnit('IGD');
       setParentUnit(resolveParentUnitForUnit('IGD', masterUnits) ?? 'Nursing');
+      setKadivParentUnits([]);
+      setKadivParentError('');
       setManagedUnits(['IGD']);
       setShowCreate(false);
     } finally {
@@ -767,8 +930,23 @@ export const AccountsView: React.FC = () => {
   };
 
   const openEditUser = (u: UserAccount) => {
-    const initialManaged =
+    const initialParents = getAccountParentUnits(u, masterUnits);
+    const baseManaged =
       u.managedUnits && u.managedUnits.length > 0 ? u.managedUnits : [u.unit];
+    const initialManaged =
+      u.role === 'kadiv' && initialParents.length > 0
+        ? Array.from(
+            new Set([
+              ...getActiveSubUnitsForParents(initialParents, masterUnits),
+              ...baseManaged.filter((name) => {
+                const p = resolveParentUnitForUnit(name, masterUnits);
+                return Boolean(
+                  p && initialParents.some((ip) => ip.toLowerCase() === p.toLowerCase())
+                );
+              }),
+            ])
+          )
+        : baseManaged;
     setEditingUser(u);
     setEditName(u.name);
     setEditEmail(u.email);
@@ -777,6 +955,8 @@ export const AccountsView: React.FC = () => {
     setEditTitle(u.title);
     setEditUnit(u.unit);
     setEditManagedUnits(initialManaged);
+    setEditKadivParentUnits(initialParents);
+    setEditKadivParentError('');
     setEditParentUnit(
       u.parent_unit ||
         resolveParentUnitsForSelection(initialManaged, u.unit, masterUnits)
@@ -793,6 +973,7 @@ export const AccountsView: React.FC = () => {
 
   const handleEditRoleChange = (nextRole: UserRole) => {
     setEditRole(nextRole);
+    setEditKadivParentError('');
     if (nextRole === 'admin_qr') {
       setEditPosition('admin_qr');
     } else if (nextRole === 'kadep') {
@@ -800,7 +981,24 @@ export const AccountsView: React.FC = () => {
       if (editManagedUnits.length === 0) setEditManagedUnits([editUnit]);
     } else if (nextRole === 'kadiv') {
       setEditPosition('kadiv');
-      if (editManagedUnits.length === 0) setEditManagedUnits([editUnit]);
+      const nextParents =
+        editKadivParentUnits.length > 0
+          ? editKadivParentUnits
+          : resolveParentUnitsForSelection(
+              editManagedUnits.length > 0 ? editManagedUnits : [editUnit],
+              editUnit,
+              masterUnits
+            ).parentUnits;
+      setEditKadivParentUnits(nextParents);
+      if (nextParents.length > 0) {
+        const expanded = getActiveSubUnitsForParents(nextParents, masterUnits);
+        setEditManagedUnits(expanded);
+        if (!expanded.some((u) => u.toLowerCase() === editUnit.toLowerCase())) {
+          setEditUnit(expanded[0] ?? editUnit);
+        }
+      } else if (editManagedUnits.length === 0) {
+        setEditManagedUnits([editUnit]);
+      }
     } else if (nextRole === 'direktur') {
       setEditPosition('direktur');
     } else {
@@ -813,12 +1011,19 @@ export const AccountsView: React.FC = () => {
     e.preventDefault();
     if (!editingUser || isSavingEdit) return;
     setEditError('');
+    setEditKadivParentError('');
     if (!editName.trim() || !editEmail.trim() || !editTitle.trim()) {
       setEditError('Nama, email, dan jabatan wajib diisi.');
       return;
     }
-    if (
-      (editRole === 'kanit' || editRole === 'kadep' || editRole === 'kadiv') &&
+    if (editRole === 'kadiv') {
+      if (editKadivParentUnits.length === 0) {
+        setEditKadivParentError(KADIV_MIN_PARENT_UNIT_ERROR);
+        setEditError(KADIV_MIN_PARENT_UNIT_ERROR);
+        return;
+      }
+    } else if (
+      (editRole === 'kanit' || editRole === 'kadep') &&
       editManagedUnits.length === 0
     ) {
       setEditError('Pilih minimal 1 unit/sub-unit wewenang pada hierarki unit.');
@@ -842,6 +1047,7 @@ export const AccountsView: React.FC = () => {
       primaryUnit: editUnit,
       selectedUnits: editManagedUnits,
       explicitParentUnit: editParentUnit,
+      explicitParentUnits: editRole === 'kadiv' ? editKadivParentUnits : undefined,
       masterUnits,
     });
     setIsSavingEdit(true);
@@ -1303,7 +1509,7 @@ export const AccountsView: React.FC = () => {
 
                 <div>
                   <label htmlFor="acc-unit" className="block text-xs font-semibold text-slate-700">
-                    Unit Utama {role === 'kanit' || role === 'kadep' || role === 'kadiv' ? '*' : ''}
+                    Unit Utama {role === 'kanit' || role === 'kadep' ? '*' : ''}
                   </label>
                   {role === 'admin_qr' || role === 'direktur' ? (
                     <div
@@ -1312,6 +1518,31 @@ export const AccountsView: React.FC = () => {
                     >
                       Seluruh unit
                     </div>
+                  ) : role === 'kadiv' ? (
+                    (() => {
+                      const summary = formatParentUnitsShortSummary(kadivParentUnits, 3);
+                      return (
+                        <div
+                          id="acc-unit"
+                          title={summary.full || 'Belum ada unit induk dipilih'}
+                          className="mt-1.5 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-slate-700 cursor-not-allowed select-none"
+                        >
+                          <div className="flex items-center gap-1.5 text-sm font-medium text-slate-700">
+                            <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                            <span className="truncate">
+                              {summary.count === 0
+                                ? 'Belum ada unit induk dipilih'
+                                : `Semua unit induk terpilih (${summary.count} unit induk)`}
+                            </span>
+                          </div>
+                          {summary.count > 0 && (
+                            <p className="mt-0.5 text-[11px] text-slate-500 truncate">
+                              {summary.label}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })()
                   ) : (
                     <select
                       id="acc-unit"
@@ -1354,6 +1585,16 @@ export const AccountsView: React.FC = () => {
                     Terisi otomatis mengikuti peran dan unit terpilih, dan dapat diubah secara manual.
                   </p>
                 </div>
+
+                {role === 'kadiv' && (
+                  <KadivParentUnitMultiSelect
+                    groups={unitHierarchyGroups}
+                    selectedParentUnits={kadivParentUnits}
+                    onChange={handleCreateKadivParentUnitsChange}
+                    idPrefix="create-kadiv-parent"
+                    error={kadivParentError}
+                  />
+                )}
               </div>
 
               <HierarchicalUnitSelector
@@ -1519,12 +1760,36 @@ export const AccountsView: React.FC = () => {
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700">
-                    Unit Utama {editRole === 'kanit' || editRole === 'kadep' || editRole === 'kadiv' ? '*' : ''}
+                    Unit Utama {editRole === 'kanit' || editRole === 'kadep' ? '*' : ''}
                   </label>
                   {editRole === 'admin_qr' || editRole === 'direktur' ? (
                     <div className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-medium text-slate-600">
                       Seluruh unit
                     </div>
+                  ) : editRole === 'kadiv' ? (
+                    (() => {
+                      const summary = formatParentUnitsShortSummary(editKadivParentUnits, 3);
+                      return (
+                        <div
+                          title={summary.full || 'Belum ada unit induk dipilih'}
+                          className="mt-1 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-slate-700 cursor-not-allowed select-none"
+                        >
+                          <div className="flex items-center gap-1.5 text-sm font-medium text-slate-700">
+                            <Lock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                            <span className="truncate">
+                              {summary.count === 0
+                                ? 'Belum ada unit induk dipilih'
+                                : `Semua unit induk terpilih (${summary.count} unit induk)`}
+                            </span>
+                          </div>
+                          {summary.count > 0 && (
+                            <p className="mt-0.5 text-[11px] text-slate-500 truncate">
+                              {summary.label}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })()
                   ) : (
                     <select
                       value={editManagedUnits.some((u) => u === editUnit) ? editUnit : ''}
@@ -1558,6 +1823,16 @@ export const AccountsView: React.FC = () => {
                     <option value="inactive">Nonaktif</option>
                   </select>
                 </div>
+
+                {editRole === 'kadiv' && (
+                  <KadivParentUnitMultiSelect
+                    groups={unitHierarchyGroups}
+                    selectedParentUnits={editKadivParentUnits}
+                    onChange={handleEditKadivParentUnitsChange}
+                    idPrefix="edit-kadiv-parent"
+                    error={editKadivParentError}
+                  />
+                )}
               </div>
 
               <HierarchicalUnitSelector
@@ -1987,6 +2262,12 @@ export const AccountsView: React.FC = () => {
                             const needsUnitCompletion = hasIncompleteAccountUnitScope(u, masterUnits);
                             const resolvedParent =
                               u.parent_unit || resolveParentUnitForUnit(u.unit, masterUnits);
+                            const kadivParents =
+                              u.role === 'kadiv' ? getAccountParentUnits(u, masterUnits) : [];
+                            const kadivParentSummary =
+                              u.role === 'kadiv'
+                                ? formatParentUnitsShortSummary(kadivParents, 3)
+                                : null;
                             return (
                               <>
                                 {isAllUnits ? (
@@ -1995,6 +2276,36 @@ export const AccountsView: React.FC = () => {
                                     {u.role === 'direktur' && (
                                       <p className="text-[11px] text-sky-700 mt-0.5">
                                         Hanya lihat seluruh unit
+                                      </p>
+                                    )}
+                                  </>
+                                ) : u.role === 'kadiv' && kadivParentSummary && kadivParentSummary.count > 0 ? (
+                                  <>
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <p
+                                        className="font-semibold text-slate-900"
+                                        title={`Unit Induk (${kadivParentSummary.count}): ${kadivParentSummary.full}`}
+                                      >
+                                        {kadivParentSummary.label}
+                                      </p>
+                                      {needsUnitCompletion && (
+                                        <button
+                                          type="button"
+                                          onClick={() => openEditUser(u)}
+                                          title="Cakupan unit atau unit induk akun lama belum lengkap. Klik untuk melengkapi."
+                                          className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-800 hover:bg-amber-100 transition-colors"
+                                        >
+                                          <AlertTriangle className="w-3 h-3 shrink-0" />
+                                          <span>Lengkapi unit</span>
+                                        </button>
+                                      )}
+                                    </div>
+                                    {u.managedUnits && u.managedUnits.length > 0 && (
+                                      <p
+                                        className="text-[11px] text-[#0065A4] mt-0.5 max-w-xs truncate"
+                                        title={u.managedUnits.join(', ')}
+                                      >
+                                        Unit diakses: {u.managedUnits.join(', ')}
                                       </p>
                                     )}
                                   </>

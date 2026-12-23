@@ -18,6 +18,7 @@ import {
   saveFirestoreNotification,
   saveFirestoreNotificationSettings,
   saveFirestoreNumberingRequest,
+  saveFirestoreSpoNumberBank,
   saveFirestoreUnit,
   sendFirebasePasswordReset,
   signInWithFirebaseEmailPassword,
@@ -27,6 +28,7 @@ import {
   subscribeFirestoreAccounts,
   subscribeFirestoreNotifications,
   subscribeFirestoreNumberingRequests,
+  subscribeFirestoreSpoNumberBanks,
   subscribeFirestoreUnits,
   updateCurrentUserFirebaseEmail,
   updateCurrentUserFirebasePassword,
@@ -59,6 +61,8 @@ import type {
   QrTraining,
   ReviewCommentEntry,
   SpoDocumentData,
+  SpoNumberBankConfig,
+  SpoNumberBankExpansionEntry,
   SpoRevisionRow,
   SyncConfig,
   SyncLogEntry,
@@ -79,6 +83,7 @@ import {
   getAllAvailableUnits,
   mergeCanonicalMasterUnits,
   normalizeUnitText,
+  resolveUnitCode,
 } from '../data/masterData';
 import {
   TRIAL_ARRO_ACCOUNTS,
@@ -124,6 +129,7 @@ import {
   createDefaultManualSignatures,
   diffRevisionHistoryChanges,
   extractSequenceFromDocNumber,
+  findImpactedDocumentsForKadivScopeChange,
   formatRevisionHistoryAuditDetails,
   getDocumentCategoryLabel,
   getDocumentWorkflowPolicy,
@@ -140,15 +146,27 @@ import {
   isValidNotulenPdfFileName,
   migrateLegacyStage,
   normalizeUserRole,
+  SPO_BANK_FULL_WARNING_MESSAGE,
+  formatSpoSeqNumber,
+  getNextSpoBankNumber,
+  getSpoBankBlockSize,
+  getSpoUnitDisplayLabel,
+  isSpoNursingUnitCode,
+  resolveAndValidateManualSpoNumber,
+  type SpoBankStatusSummary,
+  type SpoNumberPrefixCode,
   syncRevisionHistoryDocNumber,
   validateAndSanitizeRevisionHistory,
   validateStageTransition,
   type RevisionHistoryFieldChange,
 } from '../utils/documentLogic';
 import {
+  KADIV_MIN_PARENT_UNIT_ERROR,
+  buildAccountUnitHierarchyPayload,
   buildUniqueMasterUnitId,
   formatAccountScopeSummary,
   generateUnitCodeFromName,
+  getAccountParentUnits,
   isDuplicateUnitInParent,
 } from '../utils/unitHierarchy';
 import {
@@ -229,6 +247,7 @@ interface PersistedState {
   umands: UmandRecord[];
   accreditation: AccreditationItem[];
   notificationSettings: NotificationSettings;
+  spoNumberBanks: Record<string, SpoNumberBankConfig>;
   trainings: QrTraining[];
   reminders: EmailReminderLog[];
   auditLogs: DocumentAuditEntry[];
@@ -256,6 +275,9 @@ export interface CreateDocumentInput {
   additionalNotes?: string;
   tags: string[];
   manualDocNumber?: string;
+  spoNumberingMode?: 'auto' | 'manual';
+  spoKode?: SpoNumberPrefixCode;
+  spoUnitCode?: string;
   numberingRequestId?: string;
   revisionNumber?: string;
   externalLink?: string;
@@ -322,6 +344,8 @@ interface AppStoreValue {
   syncConfig: SyncConfig;
   syncLogs: SyncLogEntry[];
   notificationSettings: NotificationSettings;
+  spoNumberBanks: Record<string, SpoNumberBankConfig>;
+  spoBankMaxByUnit: Record<string, number>;
   workflowNotifications: WorkflowEventNotification[];
   officialCcAsset: LoadedOfficialCcAsset | null;
   officialUcAsset: LoadedOfficialCcAsset | null;
@@ -394,7 +418,8 @@ interface AppStoreValue {
     updates: {
       title: string;
       description: string;
-      expiryDate: string;
+      effectiveDate?: string;
+      expiryDate?: string;
     }
   ) => void;
 
@@ -599,6 +624,15 @@ interface AppStoreValue {
   markAnnualReviewVerified: (docId: string, note: string) => void;
 
   updateNotificationSettings: (patch: Partial<NotificationSettings>) => { ok: boolean; error?: string };
+  expandSpoNumberBank: (
+    unitCode: string,
+    reason: string
+  ) => { ok: boolean; error?: string; bank?: SpoNumberBankConfig };
+  notifySpoBankThreshold: (
+    unitCode: string,
+    level: 'low' | 'full',
+    statusSummary?: SpoBankStatusSummary
+  ) => void;
   uploadLegacyMasterPdf: (docId: string, file: File) => Promise<{ ok: boolean; error?: string }>;
   updateMasterDocumentMeta: (
     docId: string,
@@ -946,6 +980,10 @@ function loadInitialState(): PersistedState {
             parsed.notificationSettings.nearExpiryDays >= 7
               ? parsed.notificationSettings
               : { nearExpiryDays: 90 },
+          spoNumberBanks:
+            parsed.spoNumberBanks && typeof parsed.spoNumberBanks === 'object'
+              ? parsed.spoNumberBanks
+              : {},
           workflowNotifications: Array.isArray(parsed.workflowNotifications)
             ? parsed.workflowNotifications
             : [],
@@ -988,6 +1026,7 @@ function loadInitialState(): PersistedState {
     syncConfig: DEFAULT_SYNC_CONFIG,
     syncLogs: [],
     notificationSettings: { nearExpiryDays: 90 },
+    spoNumberBanks: {},
     workflowNotifications: [],
     dismissedNotificationIds: [],
     readNotificationIds: [],
@@ -1196,11 +1235,16 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           const nextDocs = Array.isArray(parsed.documents)
             ? parsed.documents
             : prev.documents;
+          const nextSpoBanks =
+            parsed.spoNumberBanks && typeof parsed.spoNumberBanks === 'object'
+              ? parsed.spoNumberBanks
+              : prev.spoNumberBanks;
           return {
             ...prev,
             documents: nextDocs,
             numberingRequests: nextNumReqs,
             workflowNotifications: nextNotifs,
+            spoNumberBanks: nextSpoBanks,
           };
         });
       } catch {
@@ -1277,10 +1321,21 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       }));
     });
 
+    const unsubSpoBanks = subscribeFirestoreSpoNumberBanks((remoteBanks) => {
+      setState((prev) => ({
+        ...prev,
+        spoNumberBanks: {
+          ...prev.spoNumberBanks,
+          ...remoteBanks,
+        },
+      }));
+    });
+
     return () => {
       unsubNotifs();
       unsubNumReqs();
       unsubUnits();
+      unsubSpoBanks();
     };
   }, [
     isFirebaseAuthenticated,
@@ -1358,6 +1413,82 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     [state.users, state.activeUserId]
   );
 
+  const spoBankMaxByUnit = useMemo<Record<string, number>>(() => {
+    const map: Record<string, number> = {};
+    for (const [code, cfg] of Object.entries(state.spoNumberBanks ?? {})) {
+      if (cfg && Number.isFinite(cfg.bankMax) && cfg.bankMax >= cfg.blockSize) {
+        map[code.toUpperCase()] = cfg.bankMax;
+      }
+    }
+    return map;
+  }, [state.spoNumberBanks]);
+
+  const spoBankAlertDedupeRef = useRef<Set<string>>(new Set());
+  const notifySpoBankThreshold = useCallback(
+    (unitCode: string, level: 'low' | 'full', statusSummary?: SpoBankStatusSummary) => {
+      const cleanCode = unitCode.trim().toUpperCase() || 'MED';
+      const summary =
+        statusSummary ??
+        getNextSpoBankNumber(
+          state.documents,
+          'MHKN',
+          cleanCode,
+          '00',
+          undefined,
+          state.masterUnits,
+          spoBankMaxByUnit
+        );
+      const dedupeKey = `${cleanCode}:${summary.bankMax}:${level}`;
+      if (spoBankAlertDedupeRef.current.has(dedupeKey)) return;
+      spoBankAlertDedupeRef.current.add(dedupeKey);
+
+      const isFull = level === 'full';
+      const notifId = `spo-bank-${cleanCode.toLowerCase()}-${summary.bankMax}-${level}-${Date.now()}`;
+      const nowLabel = currentUtcTimestamp();
+      const notif: WorkflowEventNotification = {
+        id: notifId,
+        eventType: isFull ? 'spo_bank_full' : 'spo_bank_low',
+        docId: `bank:${cleanCode}`,
+        docNumber: `BANK-${cleanCode}`,
+        docTitle: `Bank Nomor SPO Unit ${summary.unitLabel}`,
+        docCategory: 'SPO',
+        unit: 'QR',
+        actorName: currentUser?.name ?? 'Sistem SiKENDI',
+        actorId: currentUser?.id,
+        badgeLabel: isFull ? 'Bank Nomor Penuh' : 'Sisa Bank ≤ 10%',
+        title: isFull
+          ? `Bank Nomor SPO Unit ${summary.unitLabel} Penuh (${summary.bankMax}/${summary.bankMax})`
+          : `Peringatan Sisa Bank Nomor SPO Unit ${summary.unitLabel}`,
+        description: isFull
+          ? `${SPO_BANK_FULL_WARNING_MESSAGE} Rentang saat ini ${summary.currentRange}. Tambah blok +${summary.blockSize} (${summary.nextExpansionRange}) melalui Pengaturan Admin atau form Input Dokumen.`
+          : `${summary.statusText} (tersisa ≤ 10%). Siapkan penambahan blok +${summary.blockSize} (${summary.nextExpansionRange}).`,
+        severity: isFull ? 'critical' : 'warning',
+        targetAction: 'document_detail',
+        createdAt: nowLabel,
+        recipientRoles: ['admin_qr'],
+      };
+
+      setState((prev) => {
+        const alreadyExists = prev.workflowNotifications.some(
+          (n) =>
+            n.docId === `bank:${cleanCode}` &&
+            n.eventType === notif.eventType &&
+            n.title === notif.title
+        );
+        if (alreadyExists) return prev;
+        return {
+          ...prev,
+          workflowNotifications: [notif, ...prev.workflowNotifications].slice(0, 120),
+        };
+      });
+
+      if (auth.currentUser) {
+        void saveFirestoreNotification(notif).catch(() => {});
+      }
+    },
+    [state.documents, state.masterUnits, spoBankMaxByUnit, currentUser]
+  );
+
   // Automatically forward newly generated workflow events (dokumen masuk, waiting approval Kadep/Kadiv/Admin QR,
   // perlu review QR, dikembalikan, disetujui/rilis) to Zimbra email (dewi.waruwu@mayapadahospital.com)
   const seenWorkflowEmailIdsRef = useRef<Set<string> | null>(null);
@@ -1431,8 +1562,8 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const visibleDocuments = useMemo(() => {
     if (!currentUser) return [];
-    return state.documents.filter((doc) => canViewDocument(currentUser, doc));
-  }, [state.documents, currentUser]);
+    return state.documents.filter((doc) => canViewDocument(currentUser, doc, state.masterUnits));
+  }, [state.documents, state.masterUnits, currentUser]);
 
   const allUnits = useMemo(
     () => getAllAvailableUnits(state.masterUnits, state.documents),
@@ -2188,6 +2319,9 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       let sequenceNumber = 0;
       let linkedNumberingRequest: NumberingRequest | undefined;
 
+      let spoNumberingAuditNote = '';
+      let usedSpoBankCode = '';
+      let usedSpoPrefixKode: SpoNumberPrefixCode = input.spoKode ?? 'MHKN';
       if (!requiresDocNumber) {
         docNumber = '';
         sequenceNumber = 0;
@@ -2255,28 +2389,84 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           return { ok: false, error };
         }
       } else if (canSetOfficialNumber) {
-        if (
-          input.manualDocNumber?.trim() &&
-          isDuplicateDocumentNumber(state.documents, input.manualDocNumber.trim())
-        ) {
-          const error = `Nomor Dokumen "${input.manualDocNumber.trim()}" sudah terdaftar pada dokumen lain. Gunakan nomor unik.`;
-          addToast({ type: 'warning', title: 'Nomor Dokumen Duplikat', description: error });
-          return { ok: false, error };
+        if (input.category === 'SPO' && input.inputType === 'baru') {
+          const targetKode: SpoNumberPrefixCode = input.spoKode ?? 'MHKN';
+          const fallbackUnitCode = resolveUnitCode(input.unit, state.masterUnits) || 'MED';
+          const targetUnitCode = (input.spoUnitCode?.trim().toUpperCase() || fallbackUnitCode);
+          const revCode = input.revisionNumber?.trim() || input.spoData?.revisionNumber?.trim() || '00';
+          usedSpoBankCode = targetUnitCode;
+          usedSpoPrefixKode = targetKode;
+
+          const autoBank = getNextSpoBankNumber(
+            state.documents,
+            targetKode,
+            targetUnitCode,
+            revCode,
+            undefined,
+            state.masterUnits,
+            spoBankMaxByUnit
+          );
+          const rawManual = input.manualDocNumber?.trim() ?? '';
+          const requestedMode = input.spoNumberingMode ?? (rawManual && rawManual !== autoBank.docNumber ? 'manual' : 'auto');
+
+          if (requestedMode === 'manual' || (rawManual && rawManual !== autoBank.docNumber)) {
+            const manualCheck = resolveAndValidateManualSpoNumber({
+              rawInput: rawManual,
+              documents: state.documents,
+              kode: targetKode,
+              unitCode: targetUnitCode,
+              revisionCode: revCode,
+              masterUnits: state.masterUnits,
+              customBankMaxByUnit: spoBankMaxByUnit,
+            });
+            if (!manualCheck.ok) {
+              const error = manualCheck.error || 'Nomor SPO manual tidak valid atau sudah terpakai.';
+              addToast({ type: 'warning', title: 'Nomor SPO Ditolak', description: error });
+              return { ok: false, error };
+            }
+            docNumber = manualCheck.docNumber;
+            sequenceNumber = manualCheck.sequenceNumber ?? 0;
+            spoNumberingAuditNote = ` Mode penomoran SPO: Manual (${docNumber}).`;
+          } else {
+            if (autoBank.isBankFull || autoBank.sequenceNumber === null) {
+              notifySpoBankThreshold(targetUnitCode, 'full', autoBank);
+              addToast({
+                type: 'warning',
+                title: 'Bank Nomor SPO Penuh',
+                description: SPO_BANK_FULL_WARNING_MESSAGE,
+              });
+              return { ok: false, error: SPO_BANK_FULL_WARNING_MESSAGE };
+            }
+            docNumber = autoBank.docNumber;
+            sequenceNumber = autoBank.sequenceNumber;
+            spoNumberingAuditNote = ` Mode penomoran SPO: Otomatis (${docNumber}).`;
+          }
+        } else {
+          if (
+            input.manualDocNumber?.trim() &&
+            isDuplicateDocumentNumber(state.documents, input.manualDocNumber.trim())
+          ) {
+            const error = `Nomor Dokumen "${input.manualDocNumber.trim()}" sudah terdaftar pada dokumen lain. Gunakan nomor unik.`;
+            addToast({ type: 'warning', title: 'Nomor Dokumen Duplikat', description: error });
+            return { ok: false, error };
+          }
+          const generated = getNextDocumentNumber(
+            state.documents,
+            input.category,
+            input.unit,
+            year,
+            input.manualDocNumber,
+            state.masterUnits
+          );
+          docNumber = generated.docNumber;
+          sequenceNumber = generated.sequenceNumber;
         }
-        const generated = getNextDocumentNumber(
-          state.documents,
-          input.category,
-          input.unit,
-          year,
-          input.manualDocNumber,
-          state.masterUnits
-        );
-        docNumber = generated.docNumber;
-        sequenceNumber = generated.sequenceNumber;
       }
 
-      const resolvedExpiryDate = canManageExpiryDate(currentUser)
-        ? (input.expiryDate ?? '').trim()
+      const resolvedExpiryDate = isAnnualCycleCategory(input.category)
+        ? ''
+        : effectiveBase
+        ? calculateThreeYearExpiryDate(effectiveBase)
         : '';
 
       const cleanTitle = input.title.trim();
@@ -2486,9 +2676,11 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         previousStatus: 'Baru',
         newStatus: stageDestinationLabel,
         details: isDraft
-          ? `Draft ${categoryLabel} (${docNumber}) disimpan pada Unit ${input.unit}.`
-          : `${categoryLabel} diinput oleh ${getRoleDisplayLabel(currentUser.role)} (${currentUser.name}) untuk Unit ${input.unit} → ${stageDestinationLabel}.${
-              resolvedExpiryDate ? ` Masa berlaku ditetapkan Admin QR: ${resolvedExpiryDate}.` : ''
+          ? `Draft ${categoryLabel} (${docNumber}) disimpan pada Unit ${input.unit}.${spoNumberingAuditNote}${
+              effectiveBase ? ` Efektif: ${effectiveBase} → Kadaluarsa: ${resolvedExpiryDate || '-'}.` : ''
+            }`
+          : `${categoryLabel} diinput oleh ${getRoleDisplayLabel(currentUser.role)} (${currentUser.name}) untuk Unit ${input.unit} → ${stageDestinationLabel}.${spoNumberingAuditNote}${
+              effectiveBase ? ` Tanggal Efektif: ${effectiveBase}, Tanggal Kadaluarsa (otomatis +3 tahun): ${resolvedExpiryDate || '-'}.` : ''
             }`,
       });
 
@@ -2587,6 +2779,23 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         }
       }
 
+      if (usedSpoBankCode) {
+        const afterBank = getNextSpoBankNumber(
+          [newDoc, ...state.documents],
+          usedSpoPrefixKode,
+          usedSpoBankCode,
+          input.revisionNumber?.trim() || '00',
+          undefined,
+          state.masterUnits,
+          spoBankMaxByUnit
+        );
+        if (afterBank.isBankFull) {
+          notifySpoBankThreshold(usedSpoBankCode, 'full', afterBank);
+        } else if (afterBank.isLow) {
+          notifySpoBankThreshold(usedSpoBankCode, 'low', afterBank);
+        }
+      }
+
       addToast({
         type: 'success',
         title: isDraft
@@ -2601,7 +2810,7 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
       return { ok: true, doc: newDoc };
     },
-    [state.documents, state.users, state.masterUnits, state.numberingRequests, currentUser, addToast, guardDirekturMutation]
+    [state.documents, state.users, state.masterUnits, state.numberingRequests, spoBankMaxByUnit, notifySpoBankThreshold, currentUser, addToast, guardDirekturMutation]
   );
 
   // Poin 7: Pengajuan Penomoran Pedoman, Panduan, dan SK ke Departemen QR
@@ -2896,9 +3105,34 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         if (!target) return prev;
         const cleanTitle = updates.title.trim() || target.title;
         const cleanDesc = updates.description.trim() || target.description;
-        // Revisi 2C: Strictly enforce Admin-QR-only expiry date mutation
-        const cleanExpiry = isAdmin ? (updates.expiryDate ?? '').trim() : target.expiryDate;
-        const expiryChanged = isAdmin && cleanExpiry !== target.expiryDate;
+        // Tanggal Kadaluarsa otomatis = Tanggal Efektif + 3 tahun (terkunci).
+        // Dokumen lama tetap memakai tanggal kadaluarsanya kecuali Tanggal Efektif berubah.
+        const nextEffective =
+          isAdmin && updates.effectiveDate !== undefined
+            ? updates.effectiveDate.trim()
+            : target.effectiveDate;
+        const effectiveChanged = isAdmin && nextEffective !== target.effectiveDate;
+        const cleanExpiry = effectiveChanged
+          ? isAnnualCycleCategory(target.category)
+            ? ''
+            : nextEffective
+            ? calculateThreeYearExpiryDate(nextEffective)
+            : ''
+          : target.expiryDate;
+        const nextEffHistory = effectiveChanged
+          ? [
+              ...(target.effectiveDateHistory ?? []),
+              {
+                previousEffectiveDate: target.effectiveDate || '-',
+                newEffectiveDate: nextEffective || '-',
+                previousExpiryDate: target.expiryDate || '-',
+                newExpiryDate: cleanExpiry || '-',
+                changedAt: nowLabel,
+                changedBy: currentUser.name,
+                reason: 'Perubahan Tanggal Efektif (hitung ulang otomatis +3 tahun)',
+              },
+            ]
+          : target.effectiveDateHistory;
 
         const syncedWord = target.wordFileName
           ? buildTitleSyncedFileName(cleanTitle, target.wordFileName, '.docx')
@@ -2923,7 +3157,9 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           ...target,
           title: cleanTitle,
           description: cleanDesc,
+          effectiveDate: nextEffective,
           expiryDate: cleanExpiry,
+          effectiveDateHistory: nextEffHistory,
           wordFileName: syncedWord,
           pdfFileName: syncedPdf,
           finalWordFileName: syncedFinalWord,
@@ -2944,8 +3180,8 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
               actorName: currentUser.name,
               actorRole: currentUser.title,
               timestamp: nowLabel,
-              note: expiryChanged
-                ? `Admin QR memperbarui metadata & menetapkan tanggal kadaluarsa dokumen menjadi ${cleanExpiry || 'Belum ditetapkan'}.`
+              note: effectiveChanged
+                ? `Tanggal Efektif diperbarui (${target.effectiveDate || '-'} → ${nextEffective || '-'}). Tanggal Kadaluarsa dihitung ulang otomatis menjadi ${cleanExpiry || '-'}.`
                 : `Metadata dokumen diperbarui (Judul / Deskripsi).`,
             },
           ],
@@ -2956,8 +3192,14 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           actor: currentUser,
           action: 'edit',
           timestamp: nowLabel,
-          details: expiryChanged
-            ? `Admin QR memperbarui metadata & tanggal kadaluarsa (${updatedDoc.docNumber}): ${cleanExpiry || 'Dikosongkan'}.`
+          previousStatus: effectiveChanged
+            ? `Efektif: ${target.effectiveDate || '-'} | Kadaluarsa: ${target.expiryDate || '-'}`
+            : undefined,
+          newStatus: effectiveChanged
+            ? `Efektif: ${nextEffective || '-'} | Kadaluarsa: ${cleanExpiry || '-'}`
+            : undefined,
+          details: effectiveChanged
+            ? `Tanggal Efektif diubah (${target.effectiveDate || '-'} → ${nextEffective || '-'}) sehingga Tanggal Kadaluarsa otomatis menjadi ${cleanExpiry || '-'} pada ${formatWibDateTime(nowLabel)}.`
             : `Pembaruan informasi dokumen (${updatedDoc.docNumber}).`,
         });
 
@@ -4381,7 +4623,17 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           newStatus: payload.resubmitAfterSave
             ? `${targetStageLabel} (Pengajuan Ulang)`
             : 'Revisi Tersimpan',
-          details: `${currentUser.name} memperbaiki dokumen (${doc.version}) — ${noteText}`,
+          details:
+            payload.spoPatch?.effectiveDate !== undefined &&
+            payload.spoPatch.effectiveDate.trim() !== doc.effectiveDate
+              ? `${currentUser.name} memperbaiki dokumen (${doc.version}) — ${noteText} | Efektif: ${doc.effectiveDate || '-'} → ${payload.spoPatch.effectiveDate.trim() || '-'}, Kadaluarsa otomatis: ${
+                  isAnnualCycleCategory(doc.category)
+                    ? '-'
+                    : payload.spoPatch.effectiveDate.trim()
+                    ? calculateThreeYearExpiryDate(payload.spoPatch.effectiveDate.trim())
+                    : '-'
+                }.`
+              : `${currentUser.name} memperbaiki dokumen (${doc.version}) — ${noteText}`,
         });
         const revisionAuditEntry =
           revisionHistoryChanges.length > 0
@@ -4450,6 +4702,33 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           note: noteText,
         };
 
+        const revisedEffective =
+          payload.spoPatch?.effectiveDate !== undefined
+            ? payload.spoPatch.effectiveDate.trim()
+            : doc.effectiveDate;
+        const revisedEffectiveChanged = revisedEffective !== doc.effectiveDate;
+        const revisedExpiry = revisedEffectiveChanged
+          ? isAnnualCycleCategory(doc.category)
+            ? ''
+            : revisedEffective
+            ? calculateThreeYearExpiryDate(revisedEffective)
+            : ''
+          : doc.expiryDate;
+        const revisedEffHistory = revisedEffectiveChanged
+          ? [
+              ...(doc.effectiveDateHistory ?? []),
+              {
+                previousEffectiveDate: doc.effectiveDate || '-',
+                newEffectiveDate: revisedEffective || '-',
+                previousExpiryDate: doc.expiryDate || '-',
+                newExpiryDate: revisedExpiry || '-',
+                changedAt: nowLabel,
+                changedBy: currentUser.name,
+                reason: 'Perubahan Tanggal Efektif saat revisi dokumen',
+              },
+            ]
+          : doc.effectiveDateHistory;
+
         return {
           ...prev,
           documents: prev.documents.map((d) =>
@@ -4458,6 +4737,9 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
                   ...d,
                   title: payload.title?.trim() || d.title,
                   description: payload.description?.trim() || d.description,
+                  effectiveDate: revisedEffective,
+                  expiryDate: revisedExpiry,
+                  effectiveDateHistory: revisedEffHistory,
                   additionalNotes:
                     payload.additionalNotes !== undefined ? payload.additionalNotes : d.additionalNotes,
                   picInputName:
@@ -4817,6 +5099,33 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           note: noteText,
         };
 
+        const qrEffective =
+          payload.spoPatch?.effectiveDate !== undefined
+            ? payload.spoPatch.effectiveDate.trim()
+            : doc.effectiveDate;
+        const qrEffectiveChanged = qrEffective !== doc.effectiveDate;
+        const qrExpiry = qrEffectiveChanged
+          ? isAnnualCycleCategory(doc.category)
+            ? ''
+            : qrEffective
+            ? calculateThreeYearExpiryDate(qrEffective)
+            : ''
+          : doc.expiryDate;
+        const qrEffHistory = qrEffectiveChanged
+          ? [
+              ...(doc.effectiveDateHistory ?? []),
+              {
+                previousEffectiveDate: doc.effectiveDate || '-',
+                newEffectiveDate: qrEffective || '-',
+                previousExpiryDate: doc.expiryDate || '-',
+                newExpiryDate: qrExpiry || '-',
+                changedAt: nowLabel,
+                changedBy: currentUser.name,
+                reason: 'Perubahan Tanggal Efektif oleh Admin QR pada tahap Review QR',
+              },
+            ]
+          : doc.effectiveDateHistory;
+
         return {
           ...prev,
           documents: prev.documents.map((d) =>
@@ -4829,6 +5138,9 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
                   pdfSyncVersion: (d.pdfSyncVersion ?? 0) + 1,
                   title: payload.title?.trim() || d.title,
                   description: payload.description?.trim() || d.description,
+                  effectiveDate: qrEffective,
+                  expiryDate: qrExpiry,
+                  effectiveDateHistory: qrEffHistory,
                   additionalNotes:
                     payload.additionalNotes !== undefined ? payload.additionalNotes : d.additionalNotes,
                   spoData: nextSpoData ?? d.spoData,
@@ -6999,6 +7311,17 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         return { ok: false, error: 'Email karyawan sudah terdaftar pada Daftar Akun.' };
       }
 
+      if (input.role === 'kadiv') {
+        const candidateParents = Array.isArray(input.parentUnits) && input.parentUnits.length > 0
+          ? input.parentUnits
+          : input.parent_unit?.trim()
+          ? [input.parent_unit.trim()]
+          : [];
+        if (candidateParents.length === 0) {
+          return { ok: false, error: KADIV_MIN_PARENT_UNIT_ERROR };
+        }
+      }
+
       // 1. Register real credentials in Firebase Authentication via secondary app (keeps Admin QR signed in)
       const provRes = await provisionFirebaseEmailPasswordUser(normalized, input.password.trim());
       if (!provRes.ok || !provRes.uid) {
@@ -7010,6 +7333,22 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
       // 2. Save profile & role in Firestore (/portal_accounts + /staff_directory + /admins if admin_qr)
       //    NEVER store plaintext password in Firestore!
+      const kadivNormalized =
+        input.role === 'kadiv'
+          ? buildAccountUnitHierarchyPayload({
+              role: 'kadiv',
+              primaryUnit: input.unit,
+              selectedUnits: input.managedUnits ?? [],
+              explicitParentUnits:
+                Array.isArray(input.parentUnits) && input.parentUnits.length > 0
+                  ? input.parentUnits
+                  : input.parent_unit?.trim()
+                  ? [input.parent_unit.trim()]
+                  : [],
+              masterUnits: state.masterUnits,
+            })
+          : null;
+
       const createdUser: UserAccount = {
         id: sanitizeFirestoreId(`usr_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`),
         name: input.name.trim(),
@@ -7018,20 +7357,22 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         role: input.role,
         positionLevel: input.positionLevel,
         title: input.title.trim(),
-        unit: input.unit,
-        parent_unit: input.parent_unit?.trim() || undefined,
-        parentUnits:
-          Array.isArray(input.parentUnits) && input.parentUnits.length > 0
-            ? input.parentUnits
-            : input.parent_unit?.trim()
-            ? [input.parent_unit.trim()]
-            : undefined,
-        managedUnits:
-          Array.isArray(input.managedUnits) && input.managedUnits.length > 0
-            ? input.managedUnits
-            : input.role === 'kadep' || input.role === 'kadiv'
-            ? [input.unit]
-            : undefined,
+        unit: kadivNormalized ? kadivNormalized.unit : input.unit,
+        parent_unit: kadivNormalized ? kadivNormalized.parent_unit : input.parent_unit?.trim() || undefined,
+        parentUnits: kadivNormalized
+          ? kadivNormalized.parentUnits
+          : Array.isArray(input.parentUnits) && input.parentUnits.length > 0
+          ? input.parentUnits
+          : input.parent_unit?.trim()
+          ? [input.parent_unit.trim()]
+          : undefined,
+        managedUnits: kadivNormalized
+          ? kadivNormalized.managedUnits
+          : Array.isArray(input.managedUnits) && input.managedUnits.length > 0
+          ? input.managedUnits
+          : input.role === 'kadep'
+          ? [input.unit]
+          : undefined,
         active: true,
         authUid: provRes.uid,
         authProvider: 'email_auth',
@@ -7076,7 +7417,7 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         return { ok: false, error: msg };
       }
     },
-    [currentUser, state.users, addToast]
+    [currentUser, state.users, state.masterUnits, addToast]
   );
 
   const updateUserAccount: AppStoreValue['updateUserAccount'] = useCallback(
@@ -7161,6 +7502,33 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         }
       }
 
+      if (patch.role === 'kadiv') {
+        const candidateParents = Array.isArray(patch.parentUnits) && patch.parentUnits.length > 0
+          ? patch.parentUnits
+          : patch.parent_unit?.trim()
+          ? [patch.parent_unit.trim()]
+          : [];
+        if (candidateParents.length === 0) {
+          return { ok: false, error: KADIV_MIN_PARENT_UNIT_ERROR };
+        }
+      }
+
+      const kadivNormalized =
+        patch.role === 'kadiv'
+          ? buildAccountUnitHierarchyPayload({
+              role: 'kadiv',
+              primaryUnit: patch.unit,
+              selectedUnits: patch.managedUnits ?? [],
+              explicitParentUnits:
+                Array.isArray(patch.parentUnits) && patch.parentUnits.length > 0
+                  ? patch.parentUnits
+                  : patch.parent_unit?.trim()
+                  ? [patch.parent_unit.trim()]
+                  : [],
+              masterUnits: state.masterUnits,
+            })
+          : null;
+
       const updatedUser: UserAccount = {
         ...target,
         name: patch.name.trim(),
@@ -7169,46 +7537,113 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         role: patch.role,
         positionLevel: patch.positionLevel,
         title: patch.title.trim(),
-        unit: patch.unit,
-        parent_unit: patch.parent_unit?.trim() || undefined,
-        parentUnits:
-          Array.isArray(patch.parentUnits) && patch.parentUnits.length > 0
-            ? patch.parentUnits
-            : patch.parent_unit?.trim()
-            ? [patch.parent_unit.trim()]
-            : undefined,
-        managedUnits:
-          Array.isArray(patch.managedUnits) && patch.managedUnits.length > 0
-            ? patch.managedUnits
-            : patch.role === 'kadep' || patch.role === 'kadiv'
-            ? [patch.unit]
-            : undefined,
+        unit: kadivNormalized ? kadivNormalized.unit : patch.unit,
+        parent_unit: kadivNormalized ? kadivNormalized.parent_unit : patch.parent_unit?.trim() || undefined,
+        parentUnits: kadivNormalized
+          ? kadivNormalized.parentUnits
+          : Array.isArray(patch.parentUnits) && patch.parentUnits.length > 0
+          ? patch.parentUnits
+          : patch.parent_unit?.trim()
+          ? [patch.parent_unit.trim()]
+          : undefined,
+        managedUnits: kadivNormalized
+          ? kadivNormalized.managedUnits
+          : Array.isArray(patch.managedUnits) && patch.managedUnits.length > 0
+          ? patch.managedUnits
+          : patch.role === 'kadep'
+          ? [patch.unit]
+          : undefined,
         active: typeof patch.active === 'boolean' ? patch.active : target.active,
         authUid: nextAuthUid,
         authProvider: nextAuthProvider,
         authEmail: nextAuthEmail,
       };
 
+      const oldParentUnits =
+        target.role === 'kadiv' ? getAccountParentUnits(target, state.masterUnits) : [];
+      const newParentUnits =
+        updatedUser.role === 'kadiv' ? getAccountParentUnits(updatedUser, state.masterUnits) : [];
+      const parentUnitsChanged =
+        (target.role === 'kadiv' || updatedUser.role === 'kadiv') &&
+        (oldParentUnits.length !== newParentUnits.length ||
+          oldParentUnits.some((p) => !newParentUnits.some((np) => np.toLowerCase() === p.toLowerCase())));
+      const removedParentUnits = oldParentUnits.filter(
+        (p) => !newParentUnits.some((np) => np.toLowerCase() === p.toLowerCase())
+      );
+      const impactedDocs =
+        target.role === 'kadiv' && removedParentUnits.length > 0
+          ? findImpactedDocumentsForKadivScopeChange(
+              state.documents,
+              target,
+              newParentUnits,
+              state.masterUnits
+            )
+          : [];
+
       try {
         await saveFirestoreAccount(updatedUser, { previousAuthUid });
         const nowLabel = currentUtcTimestamp();
         const oldScopeSummary = formatAccountScopeSummary(target);
         const newScopeSummary = formatAccountScopeSummary(updatedUser);
+        const parentUnitDetail = parentUnitsChanged
+          ? ` Unit Induk sebelum: [${oldParentUnits.join(', ') || '-'}] → sesudah: [${newParentUnits.join(', ') || '-'}].`
+          : '';
         const accAudit = makeAccountAuditEntry({
           actor: currentUser,
           action: 'edit',
-          actionLabel: 'Edit Akun & Cakupan Unit',
+          actionLabel: parentUnitsChanged ? 'Perubahan Unit Induk Kadiv' : 'Edit Akun & Cakupan Unit',
           targetAccount: updatedUser,
-          previousStatus: `${getRoleDisplayLabel(target.role)} · ${oldScopeSummary}`,
-          newStatus: `${getRoleDisplayLabel(updatedUser.role)} · ${newScopeSummary}`,
+          previousStatus: parentUnitsChanged
+            ? `Unit Induk: ${oldParentUnits.join(', ') || '-'}`
+            : `${getRoleDisplayLabel(target.role)} · ${oldScopeSummary}`,
+          newStatus: parentUnitsChanged
+            ? `Unit Induk: ${newParentUnits.join(', ') || '-'}`
+            : `${getRoleDisplayLabel(updatedUser.role)} · ${newScopeSummary}`,
           timestamp: nowLabel,
-          details: `${currentUser.name} mengubah akun ${updatedUser.name} (${updatedUser.email}): Sebelum [${getRoleDisplayLabel(target.role)} · ${oldScopeSummary}] → Sesudah [${getRoleDisplayLabel(updatedUser.role)} · ${newScopeSummary}] pada ${formatWibDateTime(nowLabel)}.`,
+          details: `${currentUser.name} mengubah akun ${updatedUser.name} (${updatedUser.email}):${parentUnitDetail} Sebelum [${getRoleDisplayLabel(target.role)} · ${oldScopeSummary}] → Sesudah [${getRoleDisplayLabel(updatedUser.role)} · ${newScopeSummary}] pada ${formatWibDateTime(nowLabel)}.`,
         });
+
+        const scopeWarningNotifs: WorkflowEventNotification[] = impactedDocs.map((d) => ({
+          id: `kadiv-scope-${updatedUser.id}-${d.id}-${Date.now()}`,
+          eventType: 'kadiv_scope_warning',
+          docId: d.id,
+          docNumber: d.docNumber,
+          docTitle: d.title,
+          docCategory: d.category,
+          unit: d.unit,
+          actorName: currentUser.name,
+          actorId: currentUser.id,
+          badgeLabel: 'Pilih Ulang Penandatangan',
+          title: `Pilih ulang penandatangan kedua: ${d.title}`,
+          description: `Unit induk ${updatedUser.name} dikurangi (${removedParentUnits.join(', ')}) sehingga unit ${d.unit} tidak lagi masuk cakupannya. Dokumen ini belum ditandatangani — mohon pilih ulang penandatangan kedua.`,
+          severity: 'warning',
+          targetAction: 'document_detail',
+          createdAt: nowLabel,
+          recipientRoles: ['admin_qr'],
+        }));
+
         setState((prev) => ({
           ...prev,
           users: prev.users.map((u) => (u.id === userId ? updatedUser : u)),
           auditLogs: [accAudit, ...prev.auditLogs].slice(0, 300),
+          workflowNotifications:
+            scopeWarningNotifs.length > 0
+              ? [...scopeWarningNotifs, ...prev.workflowNotifications].slice(0, 200)
+              : prev.workflowNotifications,
         }));
+
+        if (impactedDocs.length > 0) {
+          const docSummary = impactedDocs
+            .slice(0, 3)
+            .map((d) => `${d.title} (${d.unit})`)
+            .join(', ');
+          addToast({
+            type: 'warning',
+            title: 'Perlu Pilih Ulang Penandatangan Kedua',
+            description: `${impactedDocs.length} dokumen belum ditandatangani tidak lagi berada dalam cakupan ${updatedUser.name}: ${docSummary}${impactedDocs.length > 3 ? ' ...' : ''}.`,
+          });
+        }
+
         addToast({
           type: 'success',
           title: 'Data Akun Diperbarui di Firebase',
@@ -7222,7 +7657,7 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         return { ok: false, error: msg };
       }
     },
-    [currentUser, state.users, addToast]
+    [currentUser, state.users, state.documents, state.masterUnits, addToast]
   );
 
   const sendUserPasswordResetEmail: AppStoreValue['sendUserPasswordResetEmail'] = useCallback(
@@ -7463,34 +7898,43 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           // Preserve existing Firestore ID if present; keep all other custom/real accounts untouched
           const targetId = existing?.id || sanitizeFirestoreId(trial.id, 'usr');
 
-          // Ensure Firebase Authentication credential exists & retrieve real UID via secondary app
+          // Ensure Firebase Authentication credential exists & retrieve live UID via secondary app
+          // (fixes stale authUid bindings if an account was deleted/recreated in Firebase Console)
           let resolvedUid = existing?.authUid;
-          if (!resolvedUid) {
-            const provRes = await provisionOrLinkUpdatedFirebaseEmail(
-              normalizedEmail,
-              trial.password,
-              { skipVerificationEmail: true }
-            );
-            if (!provRes.ok || !provRes.uid) {
-              if (provRes.errorCode === 'auth/operation-not-allowed') {
-                return {
-                  ok: false,
-                  activated,
-                  alreadySynced,
-                  failed: [{ email: normalizedEmail, reason: provRes.error || 'Email/Password belum aktif.' }],
-                  error:
-                    provRes.error ||
-                    'Metode login Email/Password belum diaktifkan di Firebase Console (Authentication → Sign-in method → Email/Password).',
-                };
-              }
-              failed.push({
-                email: normalizedEmail,
-                reason: provRes.error || 'Gagal mendaftarkan akun ke Firebase Authentication.',
-              });
-              continue;
+          const provRes = await provisionOrLinkUpdatedFirebaseEmail(
+            normalizedEmail,
+            trial.password,
+            { skipVerificationEmail: true }
+          );
+          if (!provRes.ok || !provRes.uid) {
+            if (provRes.errorCode === 'auth/operation-not-allowed') {
+              return {
+                ok: false,
+                activated,
+                alreadySynced,
+                failed: [{ email: normalizedEmail, reason: provRes.error || 'Email/Password belum aktif.' }],
+                error:
+                  provRes.error ||
+                  'Metode login Email/Password belum diaktifkan di Firebase Console (Authentication → Sign-in method → Email/Password).',
+              };
             }
-            resolvedUid = provRes.uid;
+            const reasonMsg =
+              existing?.authUid &&
+              (provRes.errorCode === 'auth/invalid-credential' ||
+                provRes.errorCode === 'auth/wrong-password')
+                ? `Password akun ini di Firebase Auth berbeda dari password default trial (${trial.password}). Reset password di Firebase Console atau samakan dengan password default.`
+                : provRes.error || 'Gagal mendaftarkan akun ke Firebase Authentication.';
+            failed.push({
+              email: normalizedEmail,
+              reason: reasonMsg,
+            });
+            continue;
           }
+          const previousAuthUid =
+            existing?.authUid && existing.authUid !== provRes.uid
+              ? existing.authUid
+              : undefined;
+          resolvedUid = provRes.uid;
 
           const syncedAccount: UserAccount = {
             id: targetId,
@@ -7510,8 +7954,8 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           };
 
           try {
-            await saveFirestoreAccount(syncedAccount);
-            if (existing?.authUid && existing.active) {
+            await saveFirestoreAccount(syncedAccount, { previousAuthUid });
+            if (existing?.authUid === resolvedUid && existing.active) {
               alreadySynced += 1;
             } else {
               activated += 1;
@@ -7995,23 +8439,43 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             byId.get(doc.id) ??
             byTitleAndNum.get(`${doc.title.toLowerCase()}::${doc.docNumber.toLowerCase()}`);
           if (existingIdx !== undefined) {
+            const existing = nextDocs[existingIdx];
+            const effChanged = doc.effectiveDate !== existing.effectiveDate;
+            const resolvedExpiry = effChanged
+              ? isAnnualCycleCategory(doc.category)
+                ? ''
+                : doc.effectiveDate
+                ? calculateThreeYearExpiryDate(doc.effectiveDate)
+                : ''
+              : existing.expiryDate;
             nextDocs[existingIdx] = {
-              ...nextDocs[existingIdx],
+              ...existing,
               docNumber: doc.docNumber,
               category: doc.category,
               unit: doc.unit,
               version: doc.version,
               description: doc.description,
-              additionalNotes: doc.additionalNotes ?? nextDocs[existingIdx].additionalNotes,
+              additionalNotes: doc.additionalNotes ?? existing.additionalNotes,
               effectiveDate: doc.effectiveDate,
-              expiryDate: doc.expiryDate,
-              tags: Array.from(new Set([...(nextDocs[existingIdx].tags || []), ...(doc.tags || [])])),
+              expiryDate: resolvedExpiry,
+              tags: Array.from(new Set([...(existing.tags || []), ...(doc.tags || [])])),
             };
             updated++;
           } else {
-            byId.set(doc.id, nextDocs.length);
-            byTitleAndNum.set(`${doc.title.toLowerCase()}::${doc.docNumber.toLowerCase()}`, nextDocs.length);
-            nextDocs.push(doc);
+            const enforcedDoc: HospitalDocument = {
+              ...doc,
+              expiryDate: isAnnualCycleCategory(doc.category)
+                ? ''
+                : doc.effectiveDate
+                ? calculateThreeYearExpiryDate(doc.effectiveDate)
+                : '',
+            };
+            byId.set(enforcedDoc.id, nextDocs.length);
+            byTitleAndNum.set(
+              `${enforcedDoc.title.toLowerCase()}::${enforcedDoc.docNumber.toLowerCase()}`,
+              nextDocs.length
+            );
+            nextDocs.push(enforcedDoc);
             added++;
           }
         }
@@ -8409,6 +8873,103 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       return { ok: true };
     },
     [currentUser, state.notificationSettings, addToast]
+  );
+
+  const expandSpoNumberBank: AppStoreValue['expandSpoNumberBank'] = useCallback(
+    (unitCode, reason) => {
+      if (!currentUser || currentUser.role !== 'admin_qr') {
+        const error = 'Hanya Admin QR yang berwenang menambah bank nomor SPO.';
+        addToast({ type: 'error', title: 'Akses Ditolak', description: error });
+        return { ok: false, error };
+      }
+      const cleanUnitCode = unitCode.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+      if (!cleanUnitCode) {
+        return { ok: false, error: 'Kode unit tidak valid.' };
+      }
+      const cleanReason = reason.trim();
+      if (cleanReason.length < 3) {
+        const error = 'Alasan penambahan bank nomor wajib diisi (minimal 3 karakter).';
+        addToast({ type: 'warning', title: 'Alasan Wajib Diisi', description: error });
+        return { ok: false, error };
+      }
+
+      const nowLabel = currentUtcTimestamp();
+      const isNursing = isSpoNursingUnitCode(cleanUnitCode, state.masterUnits);
+      const blockSize = getSpoBankBlockSize(cleanUnitCode, state.masterUnits);
+      const existing = state.spoNumberBanks[cleanUnitCode];
+      const oldMax = existing?.bankMax ?? blockSize;
+      const newMax = oldMax + blockSize;
+      const oldRange = `001–${formatSpoSeqNumber(oldMax)}`;
+      const newRange = `001–${formatSpoSeqNumber(newMax)}`;
+      const addedRange = `${formatSpoSeqNumber(oldMax + 1)}–${formatSpoSeqNumber(newMax)}`;
+      const unitLabel = getSpoUnitDisplayLabel(cleanUnitCode, state.masterUnits);
+
+      const expansionEntry: SpoNumberBankExpansionEntry = {
+        id: `spobank-${cleanUnitCode}-${Date.now()}`,
+        unitCode: cleanUnitCode,
+        oldRange,
+        newRange,
+        oldMax,
+        newMax,
+        addedCount: blockSize,
+        reason: cleanReason,
+        actorName: currentUser.name,
+        actorRole: currentUser.title || getRoleDisplayLabel(currentUser.role),
+        timestamp: nowLabel,
+      };
+
+      const updatedBank: SpoNumberBankConfig = {
+        unitCode: cleanUnitCode,
+        isNursing,
+        blockSize,
+        bankMax: newMax,
+        lastReason: cleanReason,
+        updatedBy: currentUser.name,
+        updatedAt: nowLabel,
+        expansions: [...(existing?.expansions ?? []), expansionEntry].slice(-50),
+      };
+
+      const auditEntry = makeAuditEntry({
+        doc: {
+          id: `spobank:${cleanUnitCode}`,
+          docNumber: `BANK-${cleanUnitCode}`,
+          title: `Bank Nomor SPO Unit ${unitLabel}`,
+          unit: 'QR',
+        },
+        actor: currentUser,
+        action: 'edit',
+        timestamp: nowLabel,
+        previousStatus: oldRange,
+        newStatus: newRange,
+        details: `Penambahan bank nomor SPO unit ${unitLabel} (${cleanUnitCode}): ${oldRange} → ${newRange} (+${blockSize} nomor: ${addedRange}). Alasan: ${cleanReason}. Oleh: ${currentUser.name} pada ${formatWibDateTime(nowLabel)}.`,
+      });
+
+      setState((prev) => ({
+        ...prev,
+        spoNumberBanks: {
+          ...prev.spoNumberBanks,
+          [cleanUnitCode]: updatedBank,
+        },
+        auditLogs: [auditEntry, ...prev.auditLogs].slice(0, 300),
+      }));
+
+      // Allow future alerts for the newly expanded capacity threshold
+      spoBankAlertDedupeRef.current.delete(`${cleanUnitCode}:${oldMax}:full`);
+      spoBankAlertDedupeRef.current.delete(`${cleanUnitCode}:${oldMax}:low`);
+
+      if (auth.currentUser) {
+        void saveFirestoreSpoNumberBank(updatedBank).catch(() => {});
+      }
+
+      addToast({
+        type: 'success',
+        title: 'Bank Nomor SPO Diperbarui',
+        description: `Unit ${unitLabel} (${cleanUnitCode}) bertambah +${blockSize} nomor (${addedRange}). Kapasitas baru: ${newRange}.`,
+      });
+
+      return { ok: true, bank: updatedBank };
+    },
+    [currentUser, state.masterUnits, state.spoNumberBanks, addToast]
   );
 
   const uploadLegacyMasterPdf: AppStoreValue['uploadLegacyMasterPdf'] = useCallback(
@@ -9431,6 +9992,7 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       syncConfig: prev.syncConfig,
       syncLogs: [],
       notificationSettings: prev.notificationSettings ?? { nearExpiryDays: 90 },
+      spoNumberBanks: prev.spoNumberBanks ?? {},
       workflowNotifications: [],
       dismissedNotificationIds: [],
       readNotificationIds: [],
@@ -9455,6 +10017,8 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     umands: state.umands,
     accreditation: state.accreditation,
     notificationSettings: state.notificationSettings,
+    spoNumberBanks: state.spoNumberBanks,
+    spoBankMaxByUnit,
     trainings: state.trainings,
     reminders: state.reminders,
     auditLogs: state.auditLogs,
@@ -9525,6 +10089,8 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     runPeriodicEvaluation,
     markAnnualReviewVerified,
     updateNotificationSettings,
+    expandSpoNumberBank,
+    notifySpoBankThreshold,
     uploadLegacyMasterPdf,
     updateMasterDocumentMeta,
     submitDocumentReview,
